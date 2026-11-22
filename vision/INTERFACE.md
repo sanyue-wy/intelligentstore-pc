@@ -378,4 +378,3 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `VisionServiceBase.capabilities` | 默认 `VisionCapabilities()` | `VisionService.capabilities` 返回 `extra={"camera_type","engine"}`，且恒为 `supports_hsv_tuning=True` |
 | `VisionServiceBase` 抽象方法集 | 未声明 `camera`、`camera_connected`、`detect_now`、`self_check`、`gate_report`、`set_camera_config` | 实现类提供这些公开成员，上层直接使用 |
 | `VisionBackend.camera_factory` | 后端可提供相机工厂 | `VisionService` 实际用 `create_camera(cfg)`，不使用后端的 `camera_factory` |
-| `vision/__init__.py` docstring | 指向 `GUIDE.md` | 旧文档已拆入本模块三件套；代码字符串未改（本任务不改代码） |

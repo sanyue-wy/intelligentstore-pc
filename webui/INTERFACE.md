@@ -352,7 +352,7 @@ POST：
 ## 7. 不一致
 
 - `webui/__init__.py` 的包说明称调试台为「视觉/流程/通讯/完整 四节」，并称 `pages.py` 是「三节页面」；实际导航有 5 项（含「设置」），`pages.py` 提供 4 个页面（`/comm`、`/flow`、`/run`、`/settings`）。
-- `webui/screen.py` 的 `/screen` 页面由 `UI/run_page.py` 在 :8088 返回；:8090 只有 `/screen.png`，没有 `/screen`。旧 `WEB_CONSOLE.md` 把 `/screen` 写成调试台功能，与现状不符。
+- `webui/screen.py` 的 `/screen` 页面由 `UI/run_page.py` 在 :8088 返回；:8090 只有 `/screen.png`，没有 `/screen`。
 - `webui.base.token_ok()` 与 `tools/vision_tool.py::H._authed()` 是两份重复的口令校验；生产路由只用 `_authed()`，`token_ok()` 仅被 `webui/test_webui.py` 使用。
 - `webui/comm_debug.py` 文档串称「替代 `debug/communication_debug/app.py`」，该目录在当前仓库已不存在。
 - `webui/settings.py` 的 `COMPETITION_LOCK` 是硬编码常量 `/tmp/is_competition.lock`，不读 `IS_COMPETITION_LOCK`；视觉侧其它模块支持该环境变量。调试台启动检查同样硬编码此路径。

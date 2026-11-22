@@ -200,8 +200,4 @@ python3 tools/vision_tool.py {web|check|capture|bench|regress} [选项]
 
 ## 7. 不一致
 
-1. `convert_model.py` 的 docstring 和部分报错仍引用 `tools/GUIDE.md`（旧文档），代码未改；按 2.5 节应改成 `tools/ARCHITECTURE.md` / `tools/QUICKSTART.md`。
-2. `GUIDE.md` §1 说默认校准图来自 `records/scans/raw`；代码 `default_image_dirs()` 先试 `tools/calib_images`，再试视觉配置 `record.dir/raw`，最后才是 `records/scans/raw`。
-3. `GUIDE.md` §1.1 说「命令行同名参数 `--calib-max` 等最优先」；实际只有 `--calib-max`、`--hard-cases`、`--regression` 三个命令行覆盖，`cosine_min`、`consistency_min`、`calib_min_images` 没有同名参数。
-4. `HANDOVER_MODEL_1121.md` §6 说 `verify_bin` 用 `records/scans/raw` 前 10 张；代码用的是 `--calib` 指定的图，未指定时用默认图目录中第一个有图的目录，再取 `[:10]`。
-5. `HANDOVER_MODEL_1121.md` 说单测 39 个；当前 `tools/test_convert_model.py` 实跑 40 个测试。
+无（tools 没有 `interfaces.py`）。实现现状：`default_image_dirs()` 依次尝试 `tools/calib_images`、视觉配置 `record.dir/raw`、`records/scans/raw`；命令行只有 `--calib-max`、`--hard-cases`、`--regression` 覆盖对应阈值；`verify_bin()` 取 `--calib` 图前 10 张、`verify_onnx()` 取前 8 张；单测共 40 个。
