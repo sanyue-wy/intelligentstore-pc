@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run")]
+LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run"), ("设置", "/settings")]
 
 
 def nav(active):
@@ -212,10 +212,258 @@ poll(refresh,900);
 """
 
 
+# ------------------------------------------------------------------ 设置 / 模型导入
+_SETTINGS_BODY = """
+<div class="card"><h3>远程编译机 <span class="sub">卡片 A · tools/convert_config.json</span></h3>
+  <div id="envwarn" class="badge bad" style="display:none;margin-bottom:8px"></div>
+  <div class="grid2">
+    <div>
+      <div class="row"><label>编译机</label><input id="remote" placeholder="用户名@IP" style="width:220px"></div>
+      <div class="row"><label>类型</label><select id="remote_type">
+        <option value="windows">windows (Windows OpenSSH + WSL)</option>
+        <option value="linux">linux (Linux / WSL 内 sshd)</option></select></div>
+      <div class="row"><label>WSL 发行版</label><input id="wsl_distro" placeholder="Ubuntu-22.04" style="width:180px"></div>
+      <div class="row"><label>SSH 端口</label><input id="ssh_port" value="22" style="width:90px"></div>
+      <div class="row"><label>远程目录</label><input id="remote_dir" value="~/rdk_convert" style="width:200px"></div>
+      <div class="row"><label>初始化命令</label><input id="remote_init" placeholder="可空, 例 conda activate" style="width:260px"></div>
+    </div>
+    <div>
+      <div class="row"><label>余弦下限</label><input id="cosine_min" style="width:90px"></div>
+      <div class="row"><label>一致率下限</label><input id="consistency_min" style="width:90px"></div>
+      <div class="row"><label>校准图下限</label><input id="calib_min_images" style="width:90px"></div>
+      <div class="row"><label>校准图上限</label><input id="calib_max_images" style="width:90px"></div>
+      <div class="muted" style="margin-top:8px">门禁阈值与远程编译机在同一个配置文件里; 保存只覆盖表单里的键。</div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="btn primary" onclick="saveRemote()">保存</button>
+    <button class="btn" onclick="showKey()">板子公钥</button>
+    <button class="btn sm ghost" id="bcopykey" onclick="copyKey()" style="display:none">复制公钥</button>
+    <button class="btn" onclick="probe()">测试连接</button>
+    <button class="btn warn" id="binstall" onclick="install()" disabled>在编译机安装 hb_mapper</button>
+    <span id="remotest" class="badge">--</span>
+  </div>
+  <pre id="keyout" class="log" style="display:none;white-space:pre-wrap"></pre>
+  <pre id="probeout" class="log" style="display:none;white-space:pre-wrap"></pre>
+</div>
+
+<div class="card" style="margin-top:12px"><h3>导入模型 <span class="sub">卡片 B · .pt 只进暂存区</span></h3>
+  <div class="row">
+    <input type="file" id="ptfile" accept=".pt">
+    <button class="btn primary" id="bupload" onclick="upload()">上传</button>
+    <progress id="uprog" value="0" max="100" style="width:220px;display:none"></progress>
+    <span id="upinfo" class="muted"></span>
+  </div>
+  <div class="row"><label>暂存区</label><span class="muted">tools/build/incoming/ (视觉程序不会选中这里的文件)</span>
+    <button class="btn sm ghost" onclick="loadStaged()">刷新</button></div>
+  <table id="staged"></table>
+  <div class="row" style="margin-top:10px"><label>模式</label>
+    <select id="cmode" onchange="updateConvertBtn()">
+      <option value="full">完整 (ONNX + BPU .bin)</option>
+      <option value="onnx">仅 ONNX</option></select>
+    <label>校准类型</label><select id="caltype">
+      <option value="">默认</option><option value="default">default</option>
+      <option value="max">max</option><option value="kl">kl</option><option value="mix">mix</option></select>
+    <label><input type="checkbox" id="perch"> per-channel</label>
+    <label><input type="checkbox" id="int16"> int16 (pip 工具链会静默忽略)</label>
+  </div>
+  <div class="row"><label>校准图目录</label><input id="calib" placeholder="可空, 必须在工程根内" style="width:240px">
+    <label>输出名</label><input id="cname" placeholder="可空" style="width:140px"></div>
+  <div class="row"><label><input type="checkbox" id="nosync"> 不同步 classes.json</label>
+    <label><input type="checkbox" id="dryrun"> dry-run (只判定)</label>
+    <label style="color:#f66"><input type="checkbox" id="force"> --force 强制部署</label></div>
+  <div class="row"><button class="btn primary" id="bconvert" onclick="startConvert()">开始转换</button>
+    <span id="convst" class="badge">--</span>
+    <span class="muted" id="convhint"></span></div>
+</div>
+
+<div class="card" style="margin-top:12px"><h3>任务进度与日志 <span class="sub">卡片 C</span></h3>
+  <div class="row"><progress id="prog" value="0" max="100" style="width:320px"></progress>
+    <span id="progtext" class="muted">空闲</span>
+    <span id="elapsed" class="badge"></span>
+    <button class="btn danger sm" onclick="cancelJob()">取消</button></div>
+  <pre id="joblog" class="log" style="height:260px;overflow:auto;white-space:pre-wrap"></pre>
+  <div id="conclusion"></div>
+</div>
+
+<div class="card" style="margin-top:12px"><h3>当前模型 (只读) <span class="sub">卡片 D</span></h3>
+  <div class="row"><label>当前模型</label><span id="curmodel" class="mono"></span></div>
+  <div class="grid2">
+    <div><h3>vision/models/</h3><table id="models"></table></div>
+    <div><h3>vision/models/old/</h3><table id="oldmodels"></table></div>
+  </div>
+  <div class="row"><label>classes.json</label><span id="classes"></span></div>
+</div>
+"""
+
+_SETTINGS_JS = """
+let jobId='', jobSince=0, selectedStaged='', probeOk=false, remoteReady=false, lastKey='';
+function fmtSize(n){n=+n||0;if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(0)+' KB';return n+' B'}
+function fileTable(ts){return '<tr><th>文件</th><th>大小</th><th>修改时间</th></tr>'+
+  ((ts||[]).map(f=>'<tr><td class="mono">'+esc(f.name)+'</td><td>'+fmtSize(f.size)+'</td><td>'+esc(f.mtime)+'</td></tr>').join('')||
+   '<tr><td colspan=3 class="muted">(空)</td></tr>')}
+async function loadRemote(){
+  let d=await J('/api/settings/remote');
+  if(!d.ok){toast('读取配置失败: '+(d.error||''),false);return}
+  let r=d.remote||{};
+  for(const k of ['remote','wsl_distro','remote_dir','remote_init']) if($(k)) $(k).value=r[k]||'';
+  if($('remote_type')) $('remote_type').value=r.remote_type||'windows';
+  if($('ssh_port')) $('ssh_port').value=r.ssh_port||22;
+  let g=d.gate||{};
+  for(const k of ['cosine_min','consistency_min','calib_min_images','calib_max_images']) if($(k)) $(k).value=g[k];
+  let w=$('envwarn');
+  if(d.env_override){w.style.display='';w.innerText='环境变量 IS_COMPILE_HOST 生效中, 实际编译机为 '+d.env_override+', 表单里的 remote 不起作用'}
+  else w.style.display='none';
+  remoteReady=!!(r.remote||d.env_override);
+  updateConvertBtn();
+}
+function remoteBody(){
+  return {remote:$('remote').value.trim(),remote_type:$('remote_type').value,
+    wsl_distro:$('wsl_distro').value.trim(),ssh_port:+$('ssh_port').value,
+    remote_dir:$('remote_dir').value.trim(),remote_init:$('remote_init').value,
+    cosine_min:+$('cosine_min').value,consistency_min:+$('consistency_min').value,
+    calib_min_images:+$('calib_min_images').value,calib_max_images:+$('calib_max_images').value};
+}
+async function saveRemote(){
+  let d=await post('/api/settings/remote',remoteBody());
+  toast(d.ok?'配置已保存':('保存失败: '+(d.error||'')),d.ok); if(d.ok) loadRemote();
+}
+async function showKey(){
+  let d=await post('/api/settings/remote/key',{}); let o=$('keyout'); o.style.display='';
+  if(!d.ok){o.innerText='生成失败: '+(d.error||'');return}
+  lastKey=d.public_key;$('bcopykey').style.display='';
+  let c=d.commands||{};
+  o.innerText='板子公钥:\\n'+d.public_key+'\\n\\nWindows 管理员 PowerShell:\\n'+c.windows_admin+'\\n\\nWindows 普通账户 PowerShell:\\n'+c.windows_user+'\\n\\nLinux (在板子上执行):\\n'+c.linux;
+  toast('公钥已就绪',true);
+}
+async function probe(){
+  let st=$('remotest'); st.innerText='测试中...'; st.className='badge';
+  let d=await post('/api/settings/remote/probe',{});
+  probeOk=!!d.connected;
+  st.innerText=d.connected?'连接成功':(d.error||'连接失败');
+  st.className='badge '+(d.connected?'ok':'bad');
+  let o=$('probeout'); o.style.display='';
+  o.innerText='能否连接: '+(d.connected?'是':'否')+'\\nhb_mapper: '+(d.hb_mapper?'有':'没有')+'\\n'+(d.python||'')+'\\n\\n'+(d.output||'')+(d.hint?('\\n\\n提示: '+d.hint):'');
+  $('binstall').disabled=!d.connected;
+  updateConvertBtn();
+}
+function copyKey(){
+  if(!lastKey){toast('先点「板子公钥」',false);return}
+  function fallback(){
+    const t=document.createElement('textarea'); t.value=lastKey; t.style.position='fixed'; t.style.opacity='0';
+    document.body.appendChild(t); t.select(); let ok=false;
+    try{ok=document.execCommand('copy')}catch(e){}
+    t.remove(); toast(ok?'公钥已复制':'复制失败, 请手动选择',ok);
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(lastKey).then(()=>toast('公钥已复制',true),fallback);
+  } else fallback();
+}
+async function install(){
+  if(!confirm2('确认在编译机上安装 rdkx5-yolo-mapper? 需要已测试连接通过。')) return;
+  let d=await post('/api/settings/remote/install',{});
+  if(d.ok){toast('安装任务已开始',true);jobId=d.job_id;jobSince=0;$('joblog').innerText='';$('conclusion').innerHTML='';pollJob()}
+  else toast('无法开始: '+(d.error||''),false);
+}
+function upload(){
+  let f=$('ptfile').files[0]; if(!f){toast('先选一个 .pt 文件',false);return}
+  let p=$('uprog'); p.style.display=''; p.value=0; $('upinfo').innerText='上传中...';
+  let xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/settings/model/upload');
+  xhr.setRequestHeader('X-Filename',encodeURIComponent(f.name));
+  xhr.upload.onprogress=e=>{if(e.lengthComputable)p.value=Math.round(e.loaded*100/e.total)};
+  xhr.onload=()=>{
+    let d; try{d=JSON.parse(xhr.responseText||'{}')}catch(e){d={ok:false,error:xhr.responseText}}
+    if(xhr.status>=200&&xhr.status<300&&d.ok){
+      $('upinfo').innerText='已上传: '+d.name+'  '+fmtSize(d.size)+'  MD5 '+d.md5+'  路径 '+d.path+'  时间 '+d.uploaded_at;
+      toast('上传成功',true); loadStaged(); loadCurrent();
+    } else {$('upinfo').innerText='上传失败: '+(d.error||('HTTP '+xhr.status)); toast('上传失败',false)}
+  };
+  xhr.onerror=()=>{toast('上传网络错误',false);$('upinfo').innerText='上传网络错误'};
+  xhr.send(f);
+}
+async function loadStaged(){
+  let d=await J('/api/settings/model/staged'); let ts=d.files||[];
+  $('staged').innerHTML='<tr><th>暂存 .pt</th><th>大小</th><th>上传时间</th><th></th></tr>'+
+    (ts.map(f=>'<tr><td class="mono">'+esc(f.name)+'</td><td>'+fmtSize(f.size)+'</td><td>'+esc(f.mtime)+'</td>'+
+      '<td><button class="btn sm" onclick="pickStaged(\\''+esc(f.name)+'\\')">选中</button> '+
+      '<button class="btn sm danger" onclick="delStaged(\\''+esc(f.name)+'\\')">删除</button></td></tr>').join('')||
+     '<tr><td colspan=4 class="muted">(空, 先上传)</td></tr>');
+  if(!ts.some(f=>f.name===selectedStaged)) selectedStaged='';
+}
+function pickStaged(n){selectedStaged=n;$('convst').innerText='已选 '+n;$('convst').className='badge ok'}
+async function delStaged(n){
+  if(!confirm2('删除暂存文件 '+n+' ?'))return;
+  let d=await post('/api/settings/model/delete',{name:n});
+  toast(d.ok?'已删除':('删除失败: '+(d.error||'')),d.ok); loadStaged();
+}
+function updateConvertBtn(){
+  let full=$('cmode').value==='full';
+  let ok=!full||(remoteReady&&probeOk);
+  $('bconvert').disabled=!ok;
+  $('convhint').innerText=ok?'':(full?'先保存编译机并测试连接通过, 或改用「仅 ONNX」':'');
+}
+async function startConvert(){
+  if(!selectedStaged){toast('先上传并在暂存区选中一个 .pt',false);return}
+  let force=$('force').checked;
+  if(force&&!confirm2('--force 会绕过余弦相似度 / 一致率门禁强制部署; .bin 装不上仍会拦截。确认?'))return;
+  let body={staged:selectedStaged,mode:$('cmode').value,cal_type:$('caltype').value,
+    per_channel:$('perch').checked,int16:$('int16').checked,calib:$('calib').value.trim(),
+    name:$('cname').value.trim(),no_sync_classes:$('nosync').checked,dry_run:$('dryrun').checked,force:force};
+  let d=await post('/api/settings/convert/start',body);
+  if(d.ok){toast('转换任务已开始',true);jobId=d.job_id;jobSince=0;$('joblog').innerText='';$('conclusion').innerHTML='';pollJob()}
+  else toast('无法开始: '+(d.error||''),false);
+}
+async function cancelJob(){
+  let d=await post('/api/settings/convert/cancel',jobId?{job_id:jobId}:{});
+  toast(d.ok?'已请求取消':('取消失败: '+(d.error||'')),d.ok);
+}
+async function pollJob(){
+  let u='/api/settings/convert/state?since='+jobSince+(jobId?('&job_id='+encodeURIComponent(jobId)):'');
+  let d=await J(u); if(!d.ok) return;
+  if(d.job_id) jobId=d.job_id;
+  if(d.log){let el=$('joblog');el.innerText+=d.log;el.scrollTop=el.scrollHeight}
+  if(typeof d.next_offset==='number') jobSince=d.next_offset;
+  let p=d.progress||{};
+  $('prog').value=p.percent||0;
+  $('progtext').innerText=p.text||(d.status==='running'?'运行中':'空闲');
+  $('elapsed').innerText=(d.elapsed_s!=null)?(d.elapsed_s.toFixed(0)+'s'):'';
+  let st=$('convst'); st.innerText=d.status||'';
+  st.className='badge '+(d.status==='done'?'ok':(d.status==='running'?'':'bad'));
+  if(d.status!=='running'&&d.conclusion) showConclusion(d.conclusion);
+}
+function preForce(){$('force').checked=true;toast('已勾选 --force, 确认后点「开始转换」',false)}
+function preOnnx(){$('cmode').value='onnx';updateConvertBtn();toast('已改为仅 ONNX, 点「开始转换」',true)}
+function showConclusion(c){
+  let h='<div class="card" style="margin-top:8px"><h3>结论</h3>';
+  h+='<div class="'+(c.kind==='done'?'stat ok':'stat bad')+'">'+esc(c.summary)+'</div>';
+  if(c.deployed&&c.deployed.length) h+='<div>写入: '+c.deployed.map(esc).join(', ')+'</div>';
+  if(c.archived&&c.archived.length) h+='<div>归档旧模型: '+c.archived.map(esc).join(', ')+'</div>';
+  if(c.missing_meta&&c.missing_meta.length) h+='<div class="stat warn">类别元数据缺失: '+
+    c.missing_meta.map(x=>esc(x.name)+' ('+esc((x.missing||[]).join('/'))+')').join('; ')+' (薄壁件还需要 thin_wall: true)</div>';
+  if(c.restart_hint) h+='<div class="muted">'+esc(c.restart_hint)+'</div>';
+  if(c.lines&&c.lines.length) h+='<pre class="log" style="white-space:pre-wrap">'+esc(c.lines.join('\\n'))+'</pre>';
+  if(c.kind==='gate_failed') h+='<div class="row"><button class="btn warn sm" onclick="preForce()">勾选 --force 重跑</button>'+
+    '<button class="btn sm" onclick="preOnnx()">改为仅 ONNX 重跑</button></div>';
+  h+='</div>'; $('conclusion').innerHTML=h;
+}
+async function loadCurrent(){
+  let d=await J('/api/settings/model/current'); if(!d.ok) return;
+  $('curmodel').innerText=d.current||'(未找到)';
+  $('models').innerHTML=fileTable(d.models);
+  $('oldmodels').innerHTML=fileTable(d.old);
+  let c=d.classes||{}; $('classes').innerText=(c.count!=null?c.count+' 类':'--')+
+    ((c.missing_meta&&c.missing_meta.length)?('; 缺元数据: '+c.missing_meta.map(x=>x.name).join(', ')):'');
+}
+loadRemote(); loadStaged(); loadCurrent(); poll(pollJob,1500);
+"""
+
+
 _PAGES = {
     "/comm": ("通讯调试 · 智能分拣", "通讯调试", _COMM_BODY, _COMM_JS),
     "/flow": ("流程调试 · 智能分拣", "流程调试", _FLOW_BODY, _FLOW_JS),
     "/run": ("完整过程调试 · 智能分拣", "完整调试", _RUN_BODY, _RUN_JS),
+    "/settings": ("设置 · 智能分拣", "设置", _SETTINGS_BODY, _SETTINGS_JS),
 }
 
 

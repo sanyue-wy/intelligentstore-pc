@@ -740,6 +740,8 @@ def _ssh_base(cfg):
          "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/.cvt_ssh_%r@%h_%p",
          "-o", "ControlPersist=600", "-o", "StrictHostKeyChecking=accept-new",
          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15"]
+    if os.environ.get("IS_SSH_BATCH") == "1":
+        c += ["-o", "BatchMode=yes"]
     if os.path.exists(SSH_KEY):
         c += ["-i", SSH_KEY]
     return c + [cfg["remote"]]

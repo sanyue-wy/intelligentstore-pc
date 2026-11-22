@@ -447,5 +447,23 @@ class TestNoDeployTouchesNothing(unittest.TestCase):
         self.assertIn("不部署", out)
 
 
+class SshBatchModeTest(unittest.TestCase):
+    """网页子进程没有 TTY: IS_SSH_BATCH=1 时必须 BatchMode=yes, 默认不加 (命令行行为不变)。"""
+
+    def test_batch_mode_env(self):
+        cfg = {"remote": "u@h", "ssh_port": 22, "remote_type": "windows", "wsl_distro": ""}
+        old = os.environ.get("IS_SSH_BATCH")
+        try:
+            os.environ.pop("IS_SSH_BATCH", None)
+            self.assertNotIn("BatchMode=yes", cm._ssh_base(cfg))
+            os.environ["IS_SSH_BATCH"] = "1"
+            self.assertIn("BatchMode=yes", cm._ssh_base(cfg))
+        finally:
+            if old is None:
+                os.environ.pop("IS_SSH_BATCH", None)
+            else:
+                os.environ["IS_SSH_BATCH"] = old
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

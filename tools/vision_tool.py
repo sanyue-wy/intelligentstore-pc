@@ -254,7 +254,7 @@ button.on{background:#a60}table{border-collapse:collapse}td,th{border:1px solid 
 pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:auto}.bad{color:#f66}.ok{color:#3d8}.hint{color:#fa4}
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
 input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
-<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
+<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
 <div id="msg"></div><div id="tb"></div></div>
@@ -446,10 +446,12 @@ def cmd_web(args):
     _wpages = None
     _webui_comm = None
     _webui_flow = None
+    _webui_settings = None
     try:
         from webui import pages as _wpages
         from webui.comm_debug import CommDebug
         from webui.flow_debug import FlowDebug
+        from webui.settings import SettingsDebug
         from communication import create_comm_client as _mk_client
         try:
             _shared_client = _mk_client()
@@ -458,7 +460,8 @@ def cmd_web(args):
         # A2: 把 calibrator 交给 /comm 页, MOVE 才能在发送前用 vision/limits.py 的同一检查函数拦越界
         _webui_comm = CommDebug(_shared_client, calibrator=svc.calibrator)
         _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d)
-        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程")
+        _webui_settings = SettingsDebug()
+        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程 / 设置")
     except Exception as e:
         log.warning("调试台附加章节不可用: %s", e)
 
@@ -860,6 +863,14 @@ def cmd_web(args):
         shutil.copy(src, os.path.join(hard, base + ".jpg"))
         return {"ok": True, "path": os.path.join(args.regress_dir, base + ".jpg")}
 
+    def _settings_reply(handler, fn):
+        try:
+            handler._json(fn())
+        except (ValueError, KeyError, TypeError) as e:
+            handler._json({"ok": False, "error": "参数错误: %s" % e}, 400)
+        except Exception as e:
+            handler._json({"ok": False, "error": str(e)}, getattr(e, "code", 500))
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1063,6 +1074,20 @@ def cmd_web(args):
                 d = _webui_flow.snapshot()
                 d["running"] = _webui_flow.running()
                 self._json(d)
+            elif _wpages is not None and u.path == "/settings":
+                h = _wpages.page("/settings")
+                if h:
+                    self._send(h.encode(), "text/html; charset=utf-8")
+                else:
+                    self.send_error(404)
+            elif _webui_settings is not None and u.path == "/api/settings/remote":
+                _settings_reply(self, _webui_settings.remote_info)
+            elif _webui_settings is not None and u.path == "/api/settings/model/staged":
+                _settings_reply(self, _webui_settings.staged)
+            elif _webui_settings is not None and u.path == "/api/settings/model/current":
+                _settings_reply(self, _webui_settings.current)
+            elif _webui_settings is not None and u.path == "/api/settings/convert/state":
+                _settings_reply(self, lambda: _webui_settings.state(q.get("job_id", ""), q.get("since", 0)))
             else:
                 self.send_error(404)
 
@@ -1166,6 +1191,22 @@ def cmd_web(args):
                 c = _webui_flow.client
                 self._json({"ok": bool(c and getattr(c, "is_connected", False) and c.send_estop())}
                            if (c and getattr(c, "is_connected", False)) else {"ok": False, "error": "未连接"})
+            elif _webui_settings is not None and u == "/api/settings/remote":
+                _settings_reply(self, lambda: _webui_settings.save_remote(self._body()))
+            elif _webui_settings is not None and u == "/api/settings/remote/key":
+                _settings_reply(self, _webui_settings.make_key)
+            elif _webui_settings is not None and u == "/api/settings/remote/probe":
+                _settings_reply(self, _webui_settings.probe)
+            elif _webui_settings is not None and u == "/api/settings/remote/install":
+                _settings_reply(self, _webui_settings.install)
+            elif _webui_settings is not None and u == "/api/settings/model/upload":
+                _settings_reply(self, lambda: _webui_settings.upload(self.headers, self.rfile))
+            elif _webui_settings is not None and u == "/api/settings/model/delete":
+                _settings_reply(self, lambda: _webui_settings.delete_staged(self._body()))
+            elif _webui_settings is not None and u == "/api/settings/convert/start":
+                _settings_reply(self, lambda: _webui_settings.start_convert(self._body()))
+            elif _webui_settings is not None and u == "/api/settings/convert/cancel":
+                _settings_reply(self, lambda: _webui_settings.cancel(self._body().get("job_id", "")))
             else:
                 self.send_error(404)
 
