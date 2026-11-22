@@ -7,7 +7,7 @@
     2. ./convert.sh
        -> 板上导出 ONNX、与 .pt 逐框对拍、同步 classes.json, 立即可用 (CPU 推理)
        -> 自动把 ONNX + 校准数据发给笔记本 (WSL) 编译, 取回 .bin, 板上与 ONNX 对比, 一致就切到 BPU
-    笔记本只需一次性配置 (见 tools/GUIDE.md "笔记本编译机"):
+    笔记本只需一次性配置 (见 tools/QUICKSTART.md "笔记本编译机"):
        ./convert.sh --setup-remote 用户名@笔记本IP            (Windows + WSL, 默认)
        ./convert.sh --setup-remote 用户名@笔记本IP --remote-type linux
     为什么要笔记本: 地瓜编译器 hb_mapper 只有 x86_64 版本 (pip 包 rdkx5-yolo-mapper 只提供
@@ -843,7 +843,7 @@ def cmd_setup_remote(a):
     print("  " + out.replace("\n", "\n  "))
     if not good:
         die("连不上编译机。检查: 笔记本和板子同一网络 / Windows 已开启 OpenSSH Server / 防火墙放行 22 端口 / "
-            "WSL 已安装 (Windows 模式)。详见 tools/GUIDE.md")
+            "WSL 已安装 (Windows 模式)。详见 tools/QUICKSTART.md")
     if not has_hb:
         if a.install_remote:
             print("在笔记本 WSL 里安装 rdkx5-yolo-mapper ...")

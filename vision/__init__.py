@@ -2,7 +2,7 @@
 STM32 智能分拣系统 - 视觉模块
 
 对外契约: interfaces.py (上层只通过 create_vision_service() 获取视觉服务)。
-使用说明: GUIDE.md
+使用说明: QUICKSTART.md
 """
 
 import os as _os

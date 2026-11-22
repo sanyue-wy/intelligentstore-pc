@@ -7,7 +7,7 @@
 #     hobot_dnn / hbm_runtime, YOLO 只能 CPU 推理 (每帧几百 ms)。新方案 BPU 每帧十几 ms。
 #   * 不需要 docker build (本机 BuildKit 已损坏、legacy builder 会 OOM):
 #     直接 docker pull ubuntu:22.04, 依赖在容器创建后由本脚本安装 (幂等)。
-#     也可以在笔记本 WSL 里 build 好镜像再 docker save | ssh 板子 docker load (见 deploy/OPERATIONS.md)。
+#     也可以在笔记本 WSL 里 build 好镜像再 docker save | ssh 板子 docker load (见 deploy/QUICKSTART.md)。
 #   * BPU 运行库由 deploy/bpu_bridge.sh 在宿主上探测, 生成 deploy/.bpu_bridge.args, 创建容器时挂载。
 #
 # 背景 (仍然成立)

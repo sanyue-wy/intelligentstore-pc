@@ -300,7 +300,7 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <button onclick="camset(false)">应用</button><button onclick="camset(true)">应用并保存</button><pre id="camst"></pre></div>
 <div class="pane" id="p_col"><p>选颜色, 点击画面里该颜色的货物 (每色 2~5 点, 不同位置), 全部点完后「生成」, 自动写 classes.json 的 hsv 区间并立即生效。
 <div class="dim">颜色冲突处理 (Scan 表格里「颜色冲突」列, 画面里洋红框 + 「冲突」字样): <b>按 HSV</b> = 接受 HSV 判定 (本类本次会话生效);
-<b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/GUIDE.md。</div></p>
+<b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/QUICKSTART.md。</div></p>
  <select id="cname"><option>red</option><option>orange</option><option>yellow</option><option>green</option><option>light_blue</option><option>blue</option><option>purple</option><option>white</option><option>black</option><option>gray</option></select>
  <label><input type="checkbox" id="colmode"> 采样模式</label> <button onclick="colsolve()">生成颜色区间</button><button onclick="colclear()">清空</button><pre id="cols"></pre>
  <div class="dim">托盘白基准归一化 (A6, <b>默认关</b>, <b>[现场待验证]</b>): 每次 scan 从托盘内框取「低饱和 + 高亮度 + 不在检测框内」的像素, 自算 BGR 三通道增益 (限幅 0.7~1.4), <b>只用于颜色投票前的裁剪图</b>, 送模型的那张图不动。现场光线偏色导致颜色误判时才打开; 取样像素不足 (&lt; wb_min_pixels) 就沿用上次增益; 关掉后与旧行为完全一致。</div>
