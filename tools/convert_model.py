@@ -620,6 +620,7 @@ calibration_parameters:
   cal_data_dir: './calib_data'
   cal_data_type: '{cal_dtype}'
   calibration_type: '{cal_type}'
+  per_channel: {per_channel}
   optimization: set_Softmax_input_int8,set_Softmax_output_int8{int16}
 compiler_parameters:
   jobs: {jobs}
@@ -763,8 +764,10 @@ def remote_argv(cfg, bash_cmd):
 def remote_run(cfg, bash_cmd, stdin=None, capture=False, timeout=None):
     argv = remote_argv(cfg, bash_cmd)
     try:
+        # capture 时 stderr 必须与 stdout 分开: Windows OpenSSH + wsl 启动时会把
+        # "localhost 代理" 警告等杂音写到 stderr, 合并进 stdout 会污染取回的 tar.gz 流
         return subprocess.run(argv, input=stdin, stdout=subprocess.PIPE if capture else None,
-                              stderr=subprocess.STDOUT if capture else None, timeout=timeout)
+                              stderr=subprocess.PIPE if capture else None, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(argv, 124, b"timeout", b"")
     except FileNotFoundError:
@@ -804,6 +807,9 @@ def run_compiler_remote(ws, cfg, prefix):
             except TypeError:                       # Python < 3.12
                 tf.extractall(ws)
     except Exception as e:
+        err = (out.stderr or b"").decode(errors="ignore").strip()
+        if err:
+            return False, f"取回结果失败: {e}; 远程 stderr: {err[-200:]}"
         return False, f"取回结果失败: {e}"
     return bool(glob.glob(os.path.join(ws, "bpu_model_output", "*.bin"))), ""
 
@@ -875,7 +881,9 @@ def main():
     ap.add_argument("--setup-remote", nargs="?", const="__cfg__", default=None, metavar="用户名@IP",
                     help="一次性配置远程编译机 (笔记本)")
     ap.add_argument("--install-remote", action="store_true", help="--setup-remote 时自动在笔记本装 rdkx5-yolo-mapper")
-    ap.add_argument("--int16", action="store_true", help="全 int16 量化 (更准, 更慢)")
+    ap.add_argument("--int16", action="store_true", help="全 int16 量化 (更准, 更慢; pip 版工具链不支持时会静默忽略)")
+    ap.add_argument("--per-channel", action="store_true",
+                    help="按通道量化 (官方支持, bbox/DFL 头各通道数值范围差异大时通常明显提升余弦相似度)")
     ap.add_argument("--cal-type", default="default", choices=["default", "max", "kl", "mix"])
     ap.add_argument("--opt", default="O3")
     ap.add_argument("--deploy", default=os.environ.get("BOARD", ""),
@@ -1106,6 +1114,7 @@ def main():
     print(f"  {n} 张 ({dtype}, 上限 {gate['calib_max_images']}) -> {os.path.relpath(ws, ROOT)}/calib_data")
     with open(os.path.join(ws, "config.yaml"), "w") as f:
         f.write(YAML_TMPL.format(onnx="model.onnx", prefix=prefix, cal_type=a.cal_type, cal_dtype=dtype,
+                                 per_channel="True" if a.per_channel else "False",
                                  int16=",set_all_nodes_int16" if a.int16 else "",
                                  jobs=max(1, (os.cpu_count() or 2) // 2), opt=a.opt))
 
