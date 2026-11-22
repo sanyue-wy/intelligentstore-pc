@@ -93,7 +93,7 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 - 托盘参考点和点哪去哪误差。
 - 视觉现场验收（步骤见 `vision/QUICKSTART.md`）：
   - 锁成像：曝光/增益/白平衡三项非 null，重跑不变；锁参后重做颜色采样。
-  - 内参畸变：RMS ≤ 0.3px 才保存。
+  - 内参畸变：一键校正看格线误差（≤0.3px 时提示无需校正）；完整多角度标定 RMS <0.5px 为好。
   - 参考点：9 点、非共线、比例 0.97–1.03、平均 ≤2mm、最大 ≤4mm。
   - 量高度：每类实测 `height_mm`，最高件按 40mm 校核。
   - 三档 h 分辨测试，反推 `proj_h_mm`。
