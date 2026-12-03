@@ -1826,5 +1826,348 @@ class TestProjectionHeight(unittest.TestCase):
         self.assertEqual(len(set(pts)), 3, pts)
 
 
+class TestTrayInferMask(unittest.TestCase):
+    """托盘外推理前掩膜 + 跨边软硬双闸。
+
+    合成图 + 桩 engine.infer (记录收到的每一帧), 不碰真实模型/相机/配置。
+    掩膜多边形手工注入, 验证的只是 detector 的涂黑/门禁/融合语义;
+    托盘几何 -> 像素多边形单独在 TestInferMaskProjection 用斜视相机验证。
+    """
+
+    POLY = [[240, 120], [440, 120], [440, 360], [240, 360]]
+    BOX_IN = (280, 180, 380, 280)     # overlap = 1.0
+    BOX_HALF = (190, 180, 290, 280)   # 一半在掩膜内, overlap ≈ 0.5
+    BOX_OUT = (500, 380, 600, 460)    # overlap = 0
+
+    class _CapEngine:
+        """记录送进来的帧; 每次返回固定框。"""
+
+        def __init__(self, boxes, conf=0.9, name="cube"):
+            self.class_names = [name]
+            self.is_ready = True
+            self.last_error = ""
+            self.boxes = list(boxes)
+            self.conf = conf
+            self.name = name
+            self.frames = []
+
+        def describe(self):
+            return "stub-mask-engine"
+
+        def infer(self, frame):
+            self.frames.append(frame.copy())
+            from vision.interfaces import Detection
+            return [Detection(0, self.name, self.conf, *b) for b in self.boxes]
+
+    def _tmpdir(self):
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix="tray_mask_")
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def _frame(self):
+        import cv2
+        f = np.full((480, 640, 3), 40, np.uint8)
+        for b, col in ((self.BOX_IN, (0, 0, 255)), (self.BOX_HALF, (0, 255, 0)),
+                       (self.BOX_OUT, (255, 0, 0))):
+            cv2.rectangle(f, (b[0], b[1]), (b[2], b[3]), col, -1)
+        return f
+
+    def _config(self, detect=None, camera=None):
+        import json
+        import os
+        from vision.config import load_vision_config
+        d = self._tmpdir()
+        p = os.path.join(d, "vision_config.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"record": {"enabled": False},
+                       "detect": detect or {},
+                       "camera": camera or {"type": "synthetic"}}, f, ensure_ascii=False)
+        return load_vision_config(p)
+
+    def _calib(self):
+        """无托盘的恒等标定 (像素 mm 一一对应), 让 pixel_to_robot 可用。"""
+        import json
+        import os
+        from vision.calibration import CoordinateCalibrator
+        p = os.path.join(self._tmpdir(), "calib.json")
+        with open(p, "w") as f:
+            json.dump({"src_pixels": [[0, 0], [640, 0], [640, 480], [0, 480]],
+                       "dst_robot_mm": [[0, 0], [640, 0], [640, 480], [0, 480]]}, f)
+        return CoordinateCalibrator(p)
+
+    def _meta(self):
+        import json
+        import os
+        p = os.path.join(self._tmpdir(), "classes.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"classes": [{"id": 0, "name": "cube", "shape_cn": "cube",
+                                    "height_mm": 40}]}, f, ensure_ascii=False)
+        return p
+
+    def _det(self, boxes, detect=None, poly=True):
+        from vision.yolo_detector import YoloWorkpieceDetector
+        eng = self._CapEngine(boxes)
+        det = YoloWorkpieceDetector(calibrator=self._calib(), engine=eng,
+                                    meta_path=self._meta(), config=self._config(detect))
+        if poly:
+            det.set_infer_mask_poly(self.POLY)
+        return det, eng
+
+    @staticmethod
+    def _sha(a):
+        import hashlib
+        return hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest()
+
+    # ------------------------------------------------------------------ 原图零篡改
+    def test_original_frame_untouched(self):
+        det, eng = self._det([self.BOX_OUT])
+        frame = self._frame()
+        before = self._sha(frame)
+        det.detect(frame)
+        det.detect_multi([frame.copy(), frame.copy()])
+        self.assertEqual(self._sha(frame), before)
+        self.assertNotEqual(self._sha(eng.frames[0]), before)   # 引擎收到的是涂黑副本
+
+    # ------------------------------------------------------------------ 基线一致
+    def test_baseline_without_mask_or_roi(self):
+        det, eng = self._det([self.BOX_IN], poly=False)
+        self.assertIsNone(det._active_mask_polygon())
+        frame = self._frame()
+        before = self._sha(frame)
+        ts = det.detect(frame)
+        self.assertEqual(len(ts), 1)
+        # 送引擎的就是原帧 (没有副本/没有涂黑), 且 diagnostics 不新增掩膜键
+        self.assertEqual(self._sha(eng.frames[0]), before)
+        keys = set(ts[0].diagnostics)
+        self.assertFalse(keys & {"border_overlap", "aspect_ratio", "border_soft_depressed"})
+
+    # ------------------------------------------------------------------ 贴壁目标保留
+    def test_wall_adjacent_target_preserved(self):
+        import cv2
+        det, eng = self._det([self.BOX_IN])
+        ts = det.detect(self._frame())
+        self.assertEqual(len(ts), 1)
+        self.assertEqual(ts[0].diagnostics["border_overlap"], 1.0)
+        sent = eng.frames[0]
+        # 框内像素保持原色 (贴壁真货不被涂黑)
+        self.assertGreater(int(sent[230, 330, 2]), 200)     # 红色分量
+
+    # ------------------------------------------------------------------ 墙外假目标屏蔽
+    def test_outside_target_painted_black(self):
+        det, eng = self._det([self.BOX_OUT])
+        frame = self._frame()
+        det.detect(frame)
+        sent = eng.frames[0]
+        b = self.BOX_OUT
+        region = sent[b[1] + 2:b[3] - 2, b[0] + 2:b[2] - 2]
+        self.assertTrue((region == 0).all(), "掩膜外应被涂黑")
+        orig = frame[b[1] + 2:b[3] - 2, b[0] + 2:b[2] - 2]
+        self.assertGreater(int(orig[..., 0].max()), 200, "原图不能被改")
+
+    def test_mask_outside_roi_off_still_gates(self):
+        """关掉涂黑: 原帧直接送模型, 但重叠门禁仍然生效 (二者解耦)。"""
+        det, eng = self._det([self.BOX_OUT], detect={"mask_outside_roi": False,
+                                                     "hard_drop_roi_overlap": 0.30})
+        frame = self._frame()
+        before = self._sha(frame)
+        ts = det.detect(frame)
+        self.assertEqual(ts, [])
+        self.assertEqual(self._sha(eng.frames[0]), before)
+        self.assertEqual(det.det_rejects[-1]["reason"], "outside_roi_overlap")
+
+    def test_tray_mean_fill(self):
+        det, eng = self._det([self.BOX_OUT], detect={"roi_mask_fill": "tray_mean"})
+        frame = self._frame()
+        det.detect(frame)
+        sent = eng.frames[0]
+        b = self.BOX_OUT
+        px = sent[b[1] + 2, b[0] + 2]
+        self.assertFalse((px == 0).all(), "tray_mean 应填入掩膜内均值而非黑色")
+
+    # ------------------------------------------------------------------ 硬闸
+    def test_hard_drop_records_det_rejects(self):
+        det, _ = self._det([self.BOX_OUT], detect={"hard_drop_roi_overlap": 0.30})
+        ts, _ref = det.detect_multi([self._frame(), self._frame()])
+        self.assertEqual(ts, [])
+        reasons = [r["reason"] for r in det.det_rejects]
+        self.assertTrue(reasons and all(r == "outside_roi_overlap" for r in reasons), reasons)
+        self.assertIn("overlap", det.det_rejects[0])
+        self.assertIn("aspect_ratio", det.det_rejects[0])
+
+    # ------------------------------------------------------------------ 软闸 + 多帧融合
+    def test_soft_gate_caps_after_fusion(self):
+        det, _ = self._det([self.BOX_HALF], detect={"hard_drop_roi_overlap": 0.30,
+                                                    "soft_roi_overlap": 0.75,
+                                                    "soft_conf_cap": 0.40})
+        ts, _ref = det.detect_multi([self._frame(), self._frame()])
+        self.assertEqual(len(ts), 1)
+        self.assertLessEqual(ts[0].confidence, 0.401)
+        self.assertTrue(ts[0].diagnostics.get("border_soft_depressed"))
+        self.assertTrue(0.30 <= ts[0].diagnostics["border_overlap"] < 0.75)
+        # 单帧 detect() 也应在 _build_target 压到 cap 以下
+        single = det.detect(self._frame())
+        self.assertLessEqual(single[0].confidence, 0.401)
+
+    # ------------------------------------------------------------------ 长宽比
+    def test_aspect_ratio_recorded_but_not_blocked_by_default(self):
+        long_box = (250, 150, 430, 170)     # 180x20, aspect=9, 全在掩膜内
+        det, _ = self._det([long_box])
+        ts = det.detect(self._frame())
+        self.assertEqual(len(ts), 1)
+        self.assertAlmostEqual(ts[0].diagnostics["aspect_ratio"], 9.0, places=1)
+
+    def test_aspect_ratio_blocks_when_configured(self):
+        long_box = (250, 150, 430, 170)
+        det, _ = self._det([long_box], detect={"max_aspect_ratio": 4.0})
+        ts = det.detect(self._frame())
+        self.assertEqual(ts, [])
+        self.assertEqual(det.det_rejects[-1]["reason"], "bad_aspect")
+
+    # ------------------------------------------------------------------ service 观测字段
+    def _service(self, boxes, detect=None):
+        import cv2
+        import os
+        from MessegeCenter import MessageBus
+        from vision.yolo_detector import YoloWorkpieceDetector
+        from vision.service import VisionService
+        d = self._tmpdir()
+        cv2.imwrite(os.path.join(d, "frame.png"), self._frame())
+        cfg = self._config(detect, camera={"type": "replay", "path": d, "fps": 60,
+                                           "loop": True, "stale_s": 5.0})
+        eng = self._CapEngine(boxes)
+        det = YoloWorkpieceDetector(calibrator=self._calib(), engine=eng,
+                                    meta_path=self._meta(), config=cfg)
+        det.set_infer_mask_poly(self.POLY)
+        svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
+                            continuous_detect=False, config=cfg)
+        svc.calibrator = self._calib()      # 不让真实 calib_config 的托盘 ROI 混进来
+        svc.start()
+        self.addCleanup(svc.stop)
+        return svc, det, eng
+
+    def test_scan_det_rejects_do_not_pollute_limit_rejects(self):
+        svc, det, _eng = self._service([self.BOX_OUT],
+                                       detect={"hard_drop_roi_overlap": 0.30})
+        # 本用例只验检测门禁与 A2 证据隔离, 托盘管道用固定注入代替
+        svc._update_tray = lambda frames, force=True: det.set_infer_mask_poly(self.POLY)
+        ts, _ref = svc.scan(n_frames=2, skip_frames=0)
+        self.assertEqual(ts, [])
+        self.assertTrue(svc.last_scan_det_rejects)
+        self.assertEqual(svc.last_scan["det_rejects"], svc.last_scan_det_rejects)
+        self.assertEqual(svc.last_scan_rejects, [], "A2 越界拦截证据不能被检测门禁污染")
+        # rejected 是「最近一帧」的过滤统计 (既有语义), 两帧各 1 条 -> 明细 2 条, 计数 1
+        self.assertEqual(svc.last_scan["rejected"].get("outside_roi_overlap"), 1)
+        self.assertEqual(len(svc.last_scan_det_rejects), 2)
+
+    def test_scan_empty_tray_distinguishable(self):
+        """空盘 = det_rejects 为空; 全被检测门禁拦下 = det_rejects 非空。"""
+        svc, _det, _eng = self._service([])
+        svc.scan(n_frames=2, skip_frames=0)
+        self.assertEqual(svc.last_scan["targets"], 0)
+        self.assertEqual(svc.last_scan_det_rejects, [])
+
+    # ------------------------------------------------------------------ 比赛锁 + 缓存
+    def test_competition_lock_blocks_infer_preview(self):
+        import os
+        svc, det, _eng = self._service([self.BOX_IN])
+        lock = os.path.join(self._tmpdir(), "is_competition.lock")
+        old = os.environ.get("IS_COMPETITION_LOCK")
+        os.environ["IS_COMPETITION_LOCK"] = lock
+        self.addCleanup(lambda: os.environ.pop("IS_COMPETITION_LOCK", None)
+                        if old is None else os.environ.__setitem__("IS_COMPETITION_LOCK", old))
+        # 非比赛: 可以打开, 且保存的是按引用的推理副本
+        self.assertTrue(svc.set_infer_preview_enabled(True))
+        det.detect_fast(self._frame())
+        inf = svc.get_latest_infer_frame()
+        self.assertIsNotNone(inf)
+        self.assertIs(inf, det.last_infer_frame)
+        # 打开锁后: 下一帧一律不保存, getter 也返回 None
+        open(lock, "w").close()
+        det.detect_fast(self._frame())
+        self.assertIsNone(det.last_infer_frame)
+        self.assertIsNone(svc.get_latest_infer_frame())
+        self.assertFalse(svc.set_infer_preview_enabled(True))
+
+    def test_hsv_fallback_clears_det_rejects(self):
+        """引擎掉线走 HSV 回退时, 不能把上一轮的拒绝明细当成本轮。"""
+        det, _eng = self._det([self.BOX_OUT], detect={"hard_drop_roi_overlap": 0.30})
+        det.detect(self._frame())
+        self.assertTrue(det.det_rejects)
+        det.engine.is_ready = False
+        det.detect(self._frame())
+        self.assertEqual(det.det_rejects, [])
+
+    def test_tray_mode_off_clears_stale_mask(self):
+        svc, det, _eng = self._service([self.BOX_IN])
+        self.assertIsNotNone(det._infer_mask_poly)
+        svc._update_tray([self._frame()])      # service 的标定器无托盘 -> tray_mode False
+        self.assertIsNone(det._infer_mask_poly)
+
+    def test_mask_cache_refreshes_on_polygon_update(self):
+        det, _ = self._det([self.BOX_IN])
+        m1 = det._mask_for(480, 640).copy()
+        det.set_infer_mask_poly([[0, 0], [100, 0], [100, 100], [0, 100]])
+        m2 = det._mask_for(480, 640)
+        self.assertNotEqual(int(m1[300, 300]), int(m2[300, 300]))
+        self.assertEqual(int(m2[300, 300]), 0)
+        self.assertEqual(int(m2[50, 50]), 255)
+
+    def test_inset_all_black_falls_back(self):
+        det, _ = self._det([self.BOX_IN], detect={"roi_mask_inset_px": 120})
+        mask = det._mask_for(480, 640)
+        self.assertGreater(int(mask.sum()), 0)
+
+
+class TestInferMaskProjection(unittest.TestCase):
+    """托盘几何 -> 推理掩膜多边形: 带位姿的高度平面投影 (含畸变)。"""
+
+    def _cal(self, extra=None):
+        import json
+        import os
+        import tempfile
+        from vision.calibration import CoordinateCalibrator
+        proj = _tilted_cam()
+        corners = proj([[0, 0, 0], [240, 0, 0], [240, 180, 0], [0, 180, 0]])
+        tray = {"enabled": True, "inner_w_mm": 240, "inner_h_mm": 180,
+                "fixed_px": {"corners": np.round(corners, 3).tolist(),
+                             "image_size": [640, 480]}}
+        tray.update(extra or {})
+        p = os.path.join(tempfile.mkdtemp(), "c.json")
+        with open(p, "w") as f:
+            json.dump({"tray": tray, "image_size": [640, 480]}, f)
+        return CoordinateCalibrator(p), proj
+
+    def test_height_plane_mask_from_pose(self):
+        import cv2
+        cal, proj = self._cal({"mask_margin_mm": 12, "mask_height_mm": 40})
+        poly = cal.infer_mask_poly_px(40)
+        self.assertGreaterEqual(len(poly), 3)
+        hull = np.float32(poly).reshape(-1, 1, 2)
+        # 壁顶内沿中点在掩膜内 (贴壁货物顶部保留)
+        wall_top = proj([[120, 0, 40], [0, 90, 40], [240, 90, 40], [120, 180, 40]])
+        for q in wall_top:
+            self.assertGreaterEqual(cv2.pointPolygonTest(hull, (float(q[0]), float(q[1])), False), -0.5)
+        # 外扩后托盘角外一点 (12mm) 也在掩膜内
+        corner_out = proj([[-8, -8, 40]])
+        self.assertGreaterEqual(cv2.pointPolygonTest(
+            hull, (float(corner_out[0, 0]), float(corner_out[0, 1])), False), -0.5)
+
+    def test_no_pose_falls_back_to_empty(self):
+        cal, _proj = self._cal({"perspective": "off", "mask_height_mm": 40})
+        self.assertEqual(cal.infer_mask_poly_px(40), [])
+
+    def test_default_height_from_classes(self):
+        import cv2
+        cal, proj = self._cal({"mask_margin_mm": 0})     # mask_height_mm 缺省
+        poly = cal.infer_mask_poly_px(40)
+        self.assertGreaterEqual(len(poly), 3)
+        hull = np.float32(poly).reshape(-1, 1, 2)
+        top = proj([[120, 90, 40]])
+        self.assertGreaterEqual(cv2.pointPolygonTest(
+            hull, (float(top[0, 0]), float(top[0, 1])), False), -0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

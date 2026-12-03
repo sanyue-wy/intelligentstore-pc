@@ -71,6 +71,14 @@ DEFAULTS: Dict[str, Any] = {
         "qr_budget_ms": 500,
         # A4 require_info=true 且信息解不出时压到的置信度 (须 < COMMIT_CONF 0.45 才会抖料)
         "require_info_conf": 0.43,
+        # ---- 推理前掩膜 + 跨边软硬双闸 (默认全部关闭/无掩膜 = 与基线逐字段一致)
+        "mask_outside_roi": True,      # 有掩膜多边形/ROI 时, 只把送模型的副本涂黑外部
+        "roi_mask_inset_px": 0,        # 掩膜内缩微调 (px); 内缩后全空会回退未内缩
+        "roi_mask_fill": "black",      # black | tray_mean
+        "hard_drop_roi_overlap": 0.0,  # 建议 0.30: 框内面积在掩膜内的比例低于它 -> 硬丢
+        "soft_roi_overlap": 0.0,       # 建议 0.75: [hard, soft) 的目标融合后压置信度
+        "soft_conf_cap": 0.40,         # 必须 < UI 的 COMMIT_CONF (默认 0.45) 才会触发抖料
+        "max_aspect_ratio": 0.0,       # 0 = 只记录 diagnostics; 显式如 4.0 才拦截 bad_aspect
     },
     "scan": {"frames": 5, "skip_frames": 1, "min_hit_ratio": 0.5, "match_px": 25,
              # A5 匹配半径自适应: 半径 = max(match_px_min, match_ratio × min(框宽, 框高));
@@ -239,6 +247,14 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
         det["qr_budget_ms"] = 0
     if float(det.get("require_info_conf", 0.43) or 0) >= 0.45:
         warnings.append("detect.require_info_conf >= COMMIT_CONF(0.45): 信息解不出时不会触发抖料重扫")
+    if str(det.get("roi_mask_fill", "black")).lower() not in ("black", "tray_mean"):
+        warnings.append(f"detect.roi_mask_fill={det.get('roi_mask_fill')!r} 无效 (只能是 black|tray_mean), 改为 black")
+        det["roi_mask_fill"] = "black"
+    if float(det.get("soft_conf_cap", 0.40) or 0) >= 0.45:
+        warnings.append("detect.soft_conf_cap >= COMMIT_CONF(0.45): 软闸压置信度后不会触发抖料重扫")
+    if float(det.get("soft_roi_overlap", 0) or 0) > 0 and \
+            float(det.get("hard_drop_roi_overlap", 0) or 0) > float(det.get("soft_roi_overlap", 0) or 0):
+        warnings.append("detect.hard_drop_roi_overlap > soft_roi_overlap: 软闸区间为空, 软闸不会生效")
     roi = det.get("roi") or []
     if roi and (len(roi) < 3 or any(len(p) != 2 for p in roi)):
         warnings.append("detect.roi 需要 >=3 个 [u,v] 点, 已忽略")

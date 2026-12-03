@@ -585,6 +585,17 @@ class CoordinateCalibrator(VisionCalibrator):
         d = cv2.perspectiveTransform(np.array([[[pu, pv]]], np.float32), self.tray_H)
         return float(d[0, 0, 0]), float(d[0, 0, 1])
 
+    def _distort_px(self, p_undist) -> np.ndarray:
+        """去畸变像素 -> 原始图像像素 (与 tray_to_pixel 的畸变步骤完全一致)。"""
+        p = np.asarray(p_undist, np.float64).reshape(-1, 2)
+        if p.size == 0 or self.camera_matrix is None or self.dist_coeffs is None:
+            return p.astype(np.float32)
+        K = self.camera_matrix
+        n = np.stack([(p[:, 0] - K[0, 2]) / K[0, 0], (p[:, 1] - K[1, 2]) / K[1, 1],
+                      np.ones(len(p))], 1)
+        q, _ = cv2.projectPoints(n.astype(np.float64), np.zeros(3), np.zeros(3), K, self.dist_coeffs)
+        return q.reshape(-1, 2).astype(np.float32)
+
     @_locked
     def tray_to_pixel(self, pts_mm) -> np.ndarray:
         """托盘坐标 (底面) -> 原始图像像素 (含畸变), 画叠加层/生成 ROI 用。"""
@@ -594,12 +605,54 @@ class CoordinateCalibrator(VisionCalibrator):
         if len(pts_mm) == 0:
             return np.empty((0, 2), np.float32)
         p = cv2.perspectiveTransform(pts_mm, np.linalg.inv(self.tray_H)).reshape(-1, 2)
-        if self.camera_matrix is not None and self.dist_coeffs is not None:
-            K = self.camera_matrix
-            n = np.stack([(p[:, 0] - K[0, 2]) / K[0, 0], (p[:, 1] - K[1, 2]) / K[1, 1], np.ones(len(p))], 1)
-            p, _ = cv2.projectPoints(n.astype(np.float64), np.zeros(3), np.zeros(3), K, self.dist_coeffs)
-            p = p.reshape(-1, 2)
-        return p.astype(np.float32)
+        return self._distort_px(p)
+
+    def _tray_to_pixel_at(self, pts_mm, height_mm: float) -> Optional[np.ndarray]:
+        """托盘坐标 (x, y, height_mm) -> 原始图像像素 (含畸变); 无位姿返回 None。"""
+        if self.tray_pose is None:
+            return None
+        G = traymod.height_homography(self.tray_pose, max(0.0, float(height_mm)))
+        p = cv2.perspectiveTransform(np.float32(pts_mm).reshape(-1, 1, 2), G).reshape(-1, 2)
+        return self._distort_px(p)
+
+    @_locked
+    def infer_mask_poly_px(self, class_max_height_mm: Optional[float] = None) -> List[List[float]]:
+        """推理前掩膜多边形 (原始图像像素, 凸包)。
+
+        「内框(z=0)」与「内框外扩 tray.mask_margin_mm 后在 z=mask_height_mm 平面」都投影到
+        原图, 取凸包: 保留贴壁货物顶部, 同时把托盘壁顶一圈含进来 (预期边界, 见任务说明)。
+        mask_height_mm=None 时用 classes.json 里最大的 height_mm (调用方传入), 并打印来源。
+        位姿求解失败 (perspective=off / 退化四角) 时返回 [] —— 调用方应回退 detector.roi。
+        """
+        if self.tray_H is None or self.tray_pose is None:
+            return []
+        cfg = self.tray_cfg
+        m = float(cfg.get("mask_margin_mm") or 0.0)
+        h_raw = cfg.get("mask_height_mm", None)
+        if h_raw in (None, ""):
+            h = float(class_max_height_mm or 0.0)
+            src = "classes.json 最大 height_mm"
+        else:
+            h = float(h_raw or 0.0)
+            src = "tray.mask_height_mm"
+        h = max(0.0, h)
+        info = {"h_mm": round(h, 2), "margin_mm": round(m, 2), "source": src}
+        if getattr(self, "_infer_mask_info", None) != info:
+            self._infer_mask_info = info
+            logger.info("推理掩膜: 高度 %.1f mm (来源: %s), 外扩 %.1f mm", h, src, m)
+        base = traymod.mask_box_pts(cfg, 0.0)          # 地面内框 z=0
+        grown = traymod.mask_box_pts(cfg, m)           # 外扩后的边
+        pts = [self.tray_to_pixel(base)]
+        at_h = self._tray_to_pixel_at(grown, h)
+        if at_h is not None:
+            pts.append(at_h)
+        allp = np.vstack([p for p in pts if p is not None and len(p)])
+        if len(allp) < 3:
+            return []
+        hull = cv2.convexHull(np.float32(allp).reshape(-1, 1, 2)).reshape(-1, 2)
+        if len(hull) < 3:
+            return []
+        return hull.round(1).tolist()
 
     @_locked
     def tray_roi_px(self) -> List[List[float]]:
