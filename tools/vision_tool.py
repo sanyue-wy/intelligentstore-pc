@@ -35,7 +35,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 # RDK X5 容器的 OpenCL 上下文不可用, 畸变页「一键校正」走 undistortPoints 会无限挂起
 # (见 vision/__init__.py)。必须在 import cv2 前关掉。
@@ -255,7 +255,7 @@ pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:a
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
 input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
 <body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
-<button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button>
+<button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
 <div id="msg"></div><div id="tb"></div></div>
 <div id="r"><div class="tabs"><button onclick="tab('st')" id="t_st" class="on">状态</button><button onclick="tab('cal')" id="t_cal">标定/ROI</button>
@@ -298,11 +298,11 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  增益 dB <input type="range" id="gain" min="0" max="24" step="0.5" oninput="$('gainv').innerText=this.value"> <span id="gainv"></span><br>
  白平衡 K <input type="range" id="wb" min="2500" max="7500" step="100" oninput="$('wbv').innerText=this.value"> <span id="wbv"></span><br>
  <button onclick="camset(false)">应用</button><button onclick="camset(true)">应用并保存</button><pre id="camst"></pre></div>
-<div class="pane" id="p_col"><p>选颜色, 点击画面里该颜色的货物 (每色 2~5 点, 不同位置), 全部点完后「生成」, 自动写 classes.json 的 hsv 区间并立即生效。
+<div class="pane" id="p_col"><p>选颜色, 点击画面里该颜色的货物 (每色 5 点以上, 不同位置), 点「生成」写入 classes.json 并立即生效。<b>支持增量补录</b>: 每次只重算本次采到的颜色, 没采到的颜色沿用上次区间; 生成成功后采样列表自动清空, 下次只补采新颜色即可。要修改某个颜色, 重新采它再生成。
 <div class="dim">颜色冲突处理 (Scan 表格里「颜色冲突」列, 画面里洋红框 + 「冲突」字样): <b>按 HSV</b> = 接受 HSV 判定 (本类本次会话生效);
-<b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/QUICKSTART.md。</div></p>
+<b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处后先「预览区间」确认覆盖, 再「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/QUICKSTART.md。</div></p>
  <select id="cname"><option>red</option><option>orange</option><option>yellow</option><option>green</option><option>light_blue</option><option>blue</option><option>purple</option><option>white</option><option>black</option><option>gray</option></select>
- <label><input type="checkbox" id="colmode"> 采样模式</label> <button onclick="colsolve()">生成颜色区间</button><button onclick="colclear()">清空</button><pre id="cols"></pre>
+ <label><input type="checkbox" id="colmode"> 采样模式</label> <button onclick="colpreview()">预览区间</button><button onclick="colsolve()">生成颜色区间</button><button onclick="colclear()">清空</button><pre id="cols"></pre>
  <div class="dim">托盘白基准归一化 (A6, <b>默认关</b>, <b>[现场待验证]</b>): 每次 scan 从托盘内框取「低饱和 + 高亮度 + 不在检测框内」的像素, 自算 BGR 三通道增益 (限幅 0.7~1.4), <b>只用于颜色投票前的裁剪图</b>, 送模型的那张图不动。现场光线偏色导致颜色误判时才打开; 取样像素不足 (&lt; wb_min_pixels) 就沿用上次增益; 关掉后与旧行为完全一致。</div>
  <label><input type="checkbox" id="wbmode"> 托盘白基准</label> <button onclick="wbset(false)">仅本次</button><button onclick="wbset(true)">应用并保存</button><pre id="wb"></pre></div>
 <div class="pane" id="p_scr"><p>按最近一次 Scan 置信度最高的货物渲染, 与比赛大屏完全相同。</p><img id="scrimg" style="width:100%"></div>
@@ -380,8 +380,37 @@ async function camget(){let c=await J('/api/camera');for(let k of [['exp','expos
  $('camst').innerText=JSON.stringify(c,null,1)}
 async function camset(save){let d=await post('/api/camera',{exposure_us:+$('exp').value,gain_db:+$('gain').value,wb_kelvin:+$('wb').value,save});$('camst').innerText=JSON.stringify(d,null,1)}
 async function collist(){let d=await J('/api/color/list');$('cols').innerText=d.samples.map(s=>`${s.color}: H${s.h} S${s.s} V${s.v}`).join('\n')||'(无采样)'}
-async function colsolve(){let d=await post('/api/color/solve');$('cols').innerText=JSON.stringify(d,null,1)}
-async function colclear(){await post('/api/color/clear');collist()}
+function colreport(d,preview){
+ let hsv=d.hsv||{},bins=hsv.hue_bins||[],by={};
+ bins.forEach(b=>{by[b[0]]=(by[b[0]]||[]).concat(b[1]+'-'+b[2])});
+ let out=[];
+ (d.stats||[]).forEach(s=>{
+  let seg=(by[s.color]||[]).join(' + ')||'(无)';
+  let cover=(s.covered===undefined)?'':`  覆盖 ${s.covered}/${s.n}`;
+  out.push(`${s.color}: ${s.n}点  H跨度${s.h_span}°  H[${s.h_min}~${s.h_max}]  S[${s.s_min}~${s.s_max}]  V[${s.v_min}~${s.v_max}]${cover}  =>  ${seg}`);
+  if(s.miss_hues&&s.miss_hues.length)out.push(`  未覆盖色相: ${s.miss_hues.join(',')}`);
+ });
+ if(!(d.stats||[]).length)out.push('(本次没有可统计的采样)');
+ out.push('');
+ out.push('更新: '+((hsv._updated||[]).join(', ')||'-')+(hsv._标定?('    '+hsv._标定):''));
+ out.push('hue_bins: '+JSON.stringify(bins));
+ if(hsv.white_s_max!==undefined)out.push(`white_s_max=${hsv.white_s_max}  white_v_min=${hsv.white_v_min}  black_v_max=${hsv.black_v_max}`);
+ if((d.warnings||[]).length){out.push('');out.push('⚠ '+d.warnings.join('\n⚠ '))}
+ out.push('');out.push(preview?'（预览，未写入 classes.json）':'（已写入 classes.json）');
+ return out.join('\n');
+}
+async function colpreview(){let d=await post('/api/color/preview');$('cols').innerText=d.ok?colreport(d,true):('错误: '+(d.error||''));$('msg').innerText=d.ok?(d.note||'预览完成'):(d.error||'预览失败')}
+async function colsolve(){
+ let p=await post('/api/color/preview');
+ if(!p.ok){$('cols').innerText='错误: '+(p.error||'');$('msg').innerText=p.error||'预览失败';return}
+ $('cols').innerText=colreport(p,true);
+ if(!confirm('以上区间将写入 classes.json，确认生成？')){$('msg').innerText='已取消，采样点还在';return}
+ let d=await post('/api/color/solve');
+ if(!d.ok){$('cols').innerText=colreport(p,true)+'\n写入失败: '+(d.error||'');$('msg').innerText=d.error||'写入失败';return}
+ $('cols').innerText=colreport(d,false);
+ $('msg').innerText=d.note||'已生成';
+}
+async function colclear(){await post('/api/color/clear');$('cols').innerText='';$('msg').innerText='已清空待生成采样，已保存的区间不变'}
 async function wbget(){let d=await J('/api/wb');$('wbmode').checked=!!d.enabled;$('wb').innerText='enabled='+!!d.enabled+'  gain='+JSON.stringify(d.gain)+'  reason='+d.reason+'  pixels='+d.pixels+'  限幅='+d.gain_min+'~'+d.gain_max+(d.means?'  白斑均值='+JSON.stringify(d.means):'')}
 async function wbset(save){let d=await post('/api/wb',{enabled:$('wbmode').checked,save});$('wb').innerText=JSON.stringify(d,null,1);wbget()}
 async function runs(){let d=await J('/api/runs');$('runs').innerHTML='<table><tr><th>时间</th><th>结果</th><th>件数</th><th>用时</th><th>告警</th></tr>'+
@@ -570,14 +599,73 @@ def cmd_web(args):
             saved = p
         return {"applied": res, "saved": saved, "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)"}
 
-    def color_solve():
+    def _color_stats(new):
+        """按颜色汇总本次采样: 点数 / 色相跨度 / S,V 范围 / 生成区间是否覆盖住采样点。"""
+        from vision.color_calib import ACHROMATIC
+        bins = new.get("hue_bins") or []
+
+        def owner(h):
+            for n, lo, hi in bins:
+                try:
+                    if int(lo) <= h <= int(hi):
+                        return str(n)
+                except (TypeError, ValueError):
+                    continue
+            return None
+
+        groups = {}
+        for s in color_samples:
+            groups.setdefault(str(s.get("color")), []).append(s)
+        rows, warns = [], []
+        for name, pts in groups.items():
+            hs = sorted({int(p["h"]) for p in pts})
+            span = 0
+            if len(hs) > 1:                       # 最短覆盖弧 = 180 - 最大空档
+                gaps = [(hs[(i + 1) % len(hs)] + (180 if i == len(hs) - 1 else 0)) - hs[i]
+                        for i in range(len(hs))]
+                span = 180 - max(gaps)
+            ss = [int(p["s"]) for p in pts]
+            vv = [int(p["v"]) for p in pts]
+            row = {"color": name, "n": len(pts), "hues": hs,
+                   "h_min": hs[0], "h_max": hs[-1], "h_span": int(span),
+                   "s_min": min(ss), "s_max": max(ss),
+                   "v_min": min(vv), "v_max": max(vv)}
+            if name not in ACHROMATIC:
+                if name == "light_blue" and new.get("light_blue_s_max") is not None:
+                    # 浅蓝与蓝色相接近时用饱和度区分, 不按 hue_bins 判覆盖
+                    miss = []
+                else:
+                    miss = [int(p["h"]) for p in pts if owner(int(p["h"])) != name]
+                row["covered"] = len(pts) - len(miss)
+                row["miss_hues"] = sorted(set(miss))
+                if miss:
+                    warns.append(f"{name}: {len(miss)}/{len(pts)} 个采样点不在生成区间内 {sorted(set(miss))}")
+                if len(pts) < 5:
+                    warns.append(f"{name}: 只有 {len(pts)} 个采样点 (建议每种 ≥5)")
+                if span > 15:
+                    warns.append(f"{name}: 色相跨度 {int(span)}° > 15° (采样不纯或光照不均)")
+            if max(vv) - min(vv) > 40:
+                warns.append(f"{name}: 亮度 V 极差 {max(vv) - min(vv)} > 40")
+            rows.append(row)
+        return rows, warns
+
+    def color_solve(dry_run=False):
+        """dry_run=True 只试算并返回采样覆盖报告, 不写 classes.json、不清空采样。"""
         from vision.color_calib import solve_hsv
         meta_path = getattr(svc.detector, "meta_path", os.path.join(ROOT, "vision", "classes.json"))
         data = _load_json(meta_path, {})
+        if not color_samples:
+            return {"ok": False, "error": "还没有采样点, 先在画面上点几处货物"}
         try:
             new = solve_hsv(color_samples, data.get("hsv", {}))
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+        stats, warns = _color_stats(new)
+        used = len(color_samples)
+        if dry_run:
+            return {"ok": True, "dry_run": True, "hsv": new, "stats": stats, "warnings": warns,
+                    "used_samples": used,
+                    "note": "预览未写入; 确认每种颜色的点数/跨度/覆盖都正常后, 再点「生成颜色区间」"}
         # A3 门禁 color_imaging: 记下这套 HSV 区间是在什么成像条件下采的。指纹与 vision/gates.py
         # 的 imaging_fp() 是同一个函数 (曝光/增益/白平衡/分辨率/device/fourcc/swap_rb), 保证写读一致;
         # 之后换照明、自动曝光漂了、或分辨率变了, 门禁立刻判"颜色标定与当前成像不一致"。
@@ -595,7 +683,12 @@ def cmd_web(args):
             json.dump(data, f, ensure_ascii=False, indent=2)
         if hasattr(svc.detector, "hsv_cfg"):
             svc.detector.hsv_cfg = new
-        return {"ok": True, "hsv": new, "saved": meta_path}
+        # 本次采样已经写入 classes.json, 清空列表, 下次只补采要新增/修改的颜色即可。
+        # 没采到的颜色由 solve_hsv 沿用 base, 不会被覆盖。
+        color_samples.clear()
+        return {"ok": True, "hsv": new, "saved": meta_path, "used_samples": used,
+                "stats": stats, "warnings": warns,
+                "note": "本次采样已写入并清空; 没采到的颜色沿用旧区间, 下次可只补采新颜色"}
 
     def color_force_class(body):
         """A1 调试台「本类强制颜色」: 把 classes.json 里该类的 color 写死。
@@ -950,6 +1043,21 @@ def cmd_web(args):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if u.path == "/":
                 self._send(HTML.encode(), "text/html; charset=utf-8")
+            elif u.path.startswith("/doc/"):
+                # 文档只读: 仅 ROOT 与 ROOT/docs 下的 .pdf, 避免暴露 .web_token 等文件
+                name = os.path.basename(unquote(u.path[len("/doc/"):]))
+                if not name.lower().endswith(".pdf"):
+                    self._json({"ok": False, "error": "只允许 .pdf"}, 404)
+                    return
+                for base in (ROOT, os.path.join(ROOT, "docs")):
+                    base_r = os.path.realpath(base)
+                    p = os.path.realpath(os.path.join(base_r, name))
+                    if os.path.dirname(p) != base_r or not os.path.isfile(p):
+                        continue
+                    with open(p, "rb") as fh:
+                        self._send(fh.read(), "application/pdf")
+                    return
+                self._json({"ok": False, "error": "文件不存在"}, 404)
             elif u.path == "/stream":
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
@@ -1136,6 +1244,8 @@ def cmd_web(args):
             elif u == "/api/color/clear":
                 color_samples.clear()
                 self._json({"ok": True})
+            elif u == "/api/color/preview":
+                self._json(color_solve(True))
             elif u == "/api/color/solve":
                 self._json(color_solve())
             elif u == "/api/color/force_class":

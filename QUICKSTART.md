@@ -44,6 +44,8 @@ cp best.pt vision/models/ && ./convert.sh # 5. 换模型：.pt -> ONNX -> BPU .b
 5. **状态页**：点哪去哪验 9 个位置（平均 ≤2mm）；Scan 看识别结果。
 6. 关调试台 → `./is.sh precheck` → `./start_competition.sh`。
 
+每一步的测量方法、验收标准和记录表见 [`调参验收手册.pdf`](调参验收手册.pdf)。
+
 ## 4. 换模型
 
 ### 网页方式（推荐）
