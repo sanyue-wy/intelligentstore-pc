@@ -394,9 +394,11 @@ class VisionService(VisionServiceBase):
         return conflicts
 
     def _label_for(self, t: VisionTarget, color: str) -> str:
-        """按 color_names 的中文色名 + shape 重算显示名 (与 _build_target 的规则一致)。"""
+        """按 detector 的确定性规则重算显示名 (与 _build_target 完全一致)。"""
+        from .yolo_detector import display_label_for   # 函数级导入, 避免装配期循环依赖
+        meta = (getattr(self.detector, "class_meta", {}) or {}).get(t.class_name, {})
         cn = getattr(self.detector, "color_cn", {}) or {}
-        return str(cn.get(color, color)) + str(t.shape or "")
+        return display_label_for(meta, color, cn, t.shape or "")
 
     # ================================================================== A3 门禁
     def gate_report(self):

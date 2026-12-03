@@ -50,6 +50,47 @@ _DRAW = {"red": (0, 0, 255), "orange": (0, 140, 255), "yellow": (0, 230, 255),
          "purple": (200, 0, 160), "black": (40, 40, 40), "white": (240, 240, 240),
          "gray": (150, 150, 150)}
 
+# classes.json 的 color_names 允许留空 (现役 23 类就有 red/yellow/green/blue/white/gray
+# 是空串)。纯形状模式下 label 要用中文色名, 因此内置一份回退表; 现场自定义的非空值优先。
+DEFAULT_COLOR_CN = {"red": "红色", "orange": "橙色", "yellow": "黄色", "green": "绿色",
+                    "light_blue": "浅蓝", "blue": "蓝色", "purple": "紫色",
+                    "black": "黑色", "white": "白色", "gray": "灰色"}
+
+# 纯形状模型只有英文类名 (tetrahedron/hemisphere/...), 大屏 label 需要中文形状名。
+# 条目里若写了 shape_display_cn 则优先; 这里只是内置回退, 防止英文泄露到大屏。
+SHAPE_DISPLAY_CN = {
+    "tetrahedron": "四面体", "hollow_cube": "镂空立方体", "cylinder": "圆柱",
+    "regular_hexagonal_prism": "正六棱柱", "triangular_prism": "三棱柱",
+    "tri_prism": "三棱柱", "triangular_pyramid": "三棱锥",
+    "hemisphere": "半球", "cone": "圆锥", "penta_prism": "五棱柱",
+    "cube": "正方体", "sphere": "球体", "circle": "圆形",
+    "triangle": "三角形", "rectangle": "长方体",
+}
+
+
+def _color_display(color: str, color_cn: Optional[dict]) -> str:
+    """颜色中文名: 现场非空自定义 > 内置回退 > 原始键 (最后手段)。"""
+    cn = color_cn or {}
+    return str(cn.get(color) or DEFAULT_COLOR_CN.get(color) or color or "")
+
+
+def display_label_for(meta: Optional[dict], color: str,
+                      color_cn: Optional[dict] = None, shape: str = "") -> str:
+    """确定性 label 规则 (detector 与 service 冲突仲裁共用)。
+
+    * 条目含 model_color 键 (旧 23 类) -> 直接用 name, 保持旧显示名不变、不叠色;
+    * 否则 (纯形状 8 类) -> 中文色名 + 中文形状名, 如 "红色半球"。
+    """
+    meta = meta or {}
+    name = meta.get("name")
+    if "model_color" in meta and name:
+        return str(name)
+    shape_key = meta.get("shape_cn") or shape
+    shape_disp = (meta.get("shape_display_cn")
+                  or SHAPE_DISPLAY_CN.get(str(shape_key))
+                  or shape_key or "")
+    return _color_display(color, color_cn) + str(shape_disp)
+
 
 class YoloWorkpieceDetector(WorkpieceDetector):
 
@@ -64,7 +105,12 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         det_cfg, mdl = self.cfg.detect, self.cfg.model
         self.meta_path = meta_path or os.path.join(CUR_DIR, "classes.json")
         self.meta = self._load_meta(self.meta_path)
-        self.color_cn: Dict[str, str] = self.meta.get("color_names", {})
+        # 色名: 内置中文回退 + 现场非空自定义 (空串视为未配置, 不能让 label 丢颜色)。
+        self.color_cn: Dict[str, str] = dict(DEFAULT_COLOR_CN)
+        for k, v in (self.meta.get("color_names") or {}).items():
+            if v:
+                self.color_cn[str(k)] = str(v)
+        self.shape_display_cn: Dict[str, str] = dict(SHAPE_DISPLAY_CN)
         self.hsv_cfg: dict = self.meta.get("hsv", {})
         self.engine: InferenceEngineBase = engine or YoloEngine(
             model_path=mdl.get("path") or None, backend=mdl.get("backend") or None,
@@ -305,7 +351,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         """无模型时的 HSV 检测, 补齐 label/category 以便规划与大屏使用。"""
         ts = super().detect(frame)
         for t in ts:
-            t.label = self.color_cn.get(t.color, t.color) + "货物"
+            t.label = _color_display(t.color, self.color_cn) + "货物"
             # A4.1: require_info=true 而模型不可用时, 既没有声明也没有解码 -> 信息只能是 unknown,
             #        category 仍三段, 置信度压到 require_info_conf 以下触发抖料 (否则模型挂掉时
             #        require_info 形同虚设)。require_info=false 时与旧行为逐步一致。
@@ -438,7 +484,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             cal.principal_px = (w_img / 2.0, h_img / 2.0)
         x_mm, y_mm = cal.pixel_to_robot(u, v, float(proj_h))
 
-        label = meta.get("name") or (self.color_cn.get(color, color) + meta.get("shape_cn", shape))
+        label = display_label_for(meta, color, self.color_cn, shape)
         if info and not meta.get("name"):
             label += f"({info})"
         # A4: require_info 但信息解不出 -> 压到 COMMIT_CONF(0.45) 以下, 交给 uncertain 抖料重扫

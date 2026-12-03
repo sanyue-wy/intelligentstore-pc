@@ -266,12 +266,22 @@ def load_model_manifest(model_path: Optional[str]) -> dict:
 
 
 def load_class_names(meta_path: Optional[str] = None) -> List[str]:
-    """从 classes.json 读类别名 (顺序 = 训练时的类别 id)。"""
+    """从 classes.json 读类别名 (顺序 = 训练时的类别 id)。
+
+    条目优先取字符串类名 name; 兼容历史文件里 name 缺失、只有整数/字符串 id
+    的情况 (回退 str(id))。绝不再把整数 id 当类名返回 —— 否则引擎类名与
+    classes.json 的 class_meta 键对不上, 元数据全部失效。
+    """
     path = meta_path or os.path.join(CUR_DIR, "classes.json")
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return [c["id"] if isinstance(c, dict) else str(c) for c in data.get("classes", [])]
+        out: List[str] = []
+        for c in data.get("classes", []):
+            v = (c.get("name") or c.get("id")) if isinstance(c, dict) else c
+            if v is not None and str(v) != "":
+                out.append(str(v))
+        return out
     except Exception:
         return []
 

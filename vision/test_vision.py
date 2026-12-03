@@ -575,7 +575,7 @@ class TestColorArbitration(unittest.TestCase):
         def describe(self):
             return "stub-color-engine"
 
-    def _setup(self, source="hsv", color_extra=None):
+    def _setup(self, source="hsv", color_extra=None, meta=None, names=None):
         import cv2
         import json
         import os
@@ -584,6 +584,7 @@ class TestColorArbitration(unittest.TestCase):
         from vision.interfaces import Detection
         from vision.yolo_detector import YoloWorkpieceDetector
 
+        names = list(names or self.NAMES)
         tmp = tempfile.mkdtemp(prefix="a1_color_")
         frame = np.full((480, 640, 3), 40, np.uint8)
         frame[100:200, 100:200] = (0, 0, 255)      # 红 (框 A)
@@ -592,12 +593,16 @@ class TestColorArbitration(unittest.TestCase):
         frame[300:400, 300:400] = (0, 0, 255)      # 红 (框 A2, 只换位置)
         cv2.imwrite(os.path.join(tmp, "frame.png"), frame)
 
-        meta = {"color_names": dict([("red", "红色"), ("blue", "蓝色"),
-                                     ("white", "白色"), ("green", "绿色")]),
-                "hsv": dict(self.HSV_CFG),
-                "classes": [{"id": i, "name": n, "shape_cn": self.SHAPE, "color": None,
-                             "model_color": self.MODEL_COLOR[n], "height_mm": 30}
-                            for i, n in enumerate(self.NAMES)]}
+        if meta is None:
+            meta = {"color_names": dict([("red", "红色"), ("blue", "蓝色"),
+                                         ("white", "白色"), ("green", "绿色")]),
+                    "hsv": dict(self.HSV_CFG),
+                    "classes": [{"id": i, "name": n, "shape_cn": self.SHAPE, "color": None,
+                                 "model_color": self.MODEL_COLOR[n], "height_mm": 30}
+                                for i, n in enumerate(self.NAMES)]}
+        else:
+            meta = dict(meta)
+            meta.setdefault("hsv", dict(self.HSV_CFG))
         meta_path = os.path.join(tmp, "classes.json")
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -611,7 +616,7 @@ class TestColorArbitration(unittest.TestCase):
                                   "loop": True, "stale_s": 5.0}},
                       f, ensure_ascii=False, indent=2)
         cfg = load_vision_config(cfg_path)
-        det = YoloWorkpieceDetector(engine=self._StubEngine(self.NAMES),
+        det = YoloWorkpieceDetector(engine=self._StubEngine(names),
                                     meta_path=meta_path, config=cfg)
         svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
                             continuous_detect=False, config=cfg)
@@ -690,7 +695,9 @@ class TestColorArbitration(unittest.TestCase):
             self.assertGreaterEqual(b.confidence, 0.45, "同一组合第二次不再压置信度")
             self.assertEqual(b.color, "red")
             self.assertEqual(b.category, "hemisphere|red|")
-            self.assertEqual(b.label, "红色hemisphere")
+            # 旧 23 类 (含 model_color) 的 label 规则: 直接取 classes.json 的 name,
+            # 不按仲裁后的 HSV 颜色重新叠色 (保持旧显示名不变)。
+            self.assertEqual(b.label, "蓝色半球")
 
     def test_conflict_ttl_expiry_pushes_again(self):
         import os
@@ -734,21 +741,125 @@ class TestColorArbitration(unittest.TestCase):
         self.assertTrue(t.diagnostics.get("color_conflict"))
 
     def test_shipped_classes_json_model_color_and_shape(self):
+        """兼容两种出厂格式:
+
+        * 旧 23 类 "形状+颜色" 耦合模型: 每条含 model_color, color 可为 None/色键;
+        * 新 8 类纯形状模型: 每条 color=None、无 model_color, 但必须有字符串 name
+          (英文类名) 与英文 shape_cn, 颜色完全交给 HSV。
+        """
         import json
         import os
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "classes.json")
         with open(p, encoding="utf-8") as f:
             meta = json.load(f)
-        shapes = {"hollow_cube", "tri_prism", "hemisphere", "cone",
-                  "penta_prism", "tetrahedron", "cylinder"}
+        old_shapes = {"hollow_cube", "tri_prism", "hemisphere", "cone",
+                      "penta_prism", "tetrahedron", "cylinder"}
+        pure_shapes = {"tetrahedron", "hollow_cube", "cylinder",
+                       "regular_hexagonal_prism", "triangular_prism", "tri_prism",
+                       "triangular_pyramid", "hemisphere", "cone"}
         cn = meta.get("color_names") or {}
-        self.assertTrue(meta.get("classes"))
-        for c in meta["classes"]:
-            self.assertIn(c.get("shape_cn"), shapes, c)
-            self.assertIn("model_color", c, "%s 缺 model_color" % c.get("name"))
-            if c["model_color"] is not None:
-                self.assertIn(c["model_color"], cn, c)
-            self.assertIn(c.get("color"), (None,) + tuple(cn), c)
+        classes = meta.get("classes") or []
+        self.assertTrue(classes)
+        if any("model_color" in c for c in classes):
+            # 旧 23 类基线 (现役 main 的 classes.json)
+            for c in classes:
+                self.assertIn(c.get("shape_cn"), old_shapes, c)
+                self.assertIn("model_color", c, "%s 缺 model_color" % c.get("name"))
+                if c["model_color"] is not None:
+                    self.assertIn(c["model_color"], cn, c)
+                self.assertIn(c.get("color"), (None,) + tuple(cn), c)
+        else:
+            # 新 8 类纯形状 (sync_classes 的产物)
+            for i, c in enumerate(classes):
+                self.assertEqual(c.get("id"), i, c)
+                self.assertIsInstance(c.get("name"), str, c)
+                self.assertTrue(c.get("name"), c)
+                self.assertIn(c.get("shape_cn"), pure_shapes, c)
+                self.assertIsNone(c.get("color"), c)
+                self.assertNotIn("model_color", c, c)
+                self.assertIsInstance(c.get("shape_display_cn"), str, c)
+                self.assertTrue(c.get("shape_display_cn"), c)
+
+    def test_pure_shape_sync_scan_end_to_end(self):
+        """真链路: sync_classes 产出的 8 类临时 classes.json -> detector -> scan()。
+
+        断言英文 shape_cn 继续作为 category 第一段 (planner 映射不破), 大屏 label
+        是「中文色名 + 中文形状名」, 且纯形状没有 model_color -> 零冲突。
+        """
+        import hashlib
+        import importlib.util
+        import json
+        import os
+        import shutil
+        import tempfile
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        def real_sha():
+            """真 classes.json 的 LF 归一化 sha256 (Windows 检出是 CRLF)。"""
+            with open(os.path.join(root, "vision", "classes.json"), "rb") as f:
+                return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+
+        expected_sha = "735ffbba4fdfe460d4f3d63cf603eb6fc8c5654af6549520ef91f09cf6b5983a"
+        names = ["tetrahedron", "hollow_cube", "cylinder",
+                 "regular_hexagonal_prism", "triangular_prism",
+                 "triangular_pyramid", "hemisphere", "cone"]
+        shape_cn = {"tetrahedron": "tetrahedron", "hollow_cube": "hollow_cube",
+                    "cylinder": "cylinder", "regular_hexagonal_prism": "regular_hexagonal_prism",
+                    "triangular_prism": "tri_prism", "triangular_pyramid": "triangular_pyramid",
+                    "hemisphere": "hemisphere", "cone": "cone"}
+        self.assertEqual(real_sha(), expected_sha, "测试开始前真 classes.json 已被改动")
+        spec = importlib.util.spec_from_file_location(
+            "shape8_convert_model_e2e", os.path.join(root, "tools", "convert_model.py"))
+        cm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cm)
+
+        tmp = tempfile.mkdtemp(prefix="shape8_e2e_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cls = os.path.join(tmp, "classes.json")
+        yml = os.path.join(tmp, "data.yaml")
+        with open(os.path.join(root, "vision", "classes.json"), encoding="utf-8") as f:
+            old_meta = json.load(f)
+        with open(cls, "w", encoding="utf-8") as f:
+            json.dump(old_meta, f, ensure_ascii=False, indent=2)
+        with open(yml, "w", encoding="utf-8") as f:
+            f.write("path: ./dataset\nnames:\n  0: old\n")
+        saved = (cm.CLASSES_JSON, cm.DATA_YAML)
+        cm.CLASSES_JSON, cm.DATA_YAML = cls, yml
+        try:
+            cm.sync_classes(names)
+        finally:
+            cm.CLASSES_JSON, cm.DATA_YAML = saved
+        with open(cls, encoding="utf-8") as f:
+            meta = json.load(f)
+
+        svc = self._setup(meta=meta, names=names)
+        cm_meta = self._det.class_meta
+        for n in names:
+            self.assertEqual(cm_meta[n]["shape_cn"], shape_cn[n], n)
+            self.assertEqual(cm_meta[n]["height_mm"], 30, n)
+            self.assertNotIn("model_color", cm_meta[n], n)
+        self.assertTrue(cm_meta["hollow_cube"]["thin_wall"])
+
+        self._detecting("hemisphere")
+        t = self._scan(svc)[0]
+        self.assertEqual(t.shape, "hemisphere")
+        self.assertEqual(t.category, "hemisphere|red|")       # 英文 shape 键口径不变
+        self.assertEqual(t.label, "红色半球")                  # 中文显示, 不露英文
+        self.assertFalse(t.diagnostics.get("color_conflict"))
+        self.assertEqual(svc.last_scan.get("color_conflicts", 0), 0)
+
+        self._detecting("cone")
+        t = self._scan(svc)[0]
+        self.assertEqual(t.category, "cone|red|")
+        self.assertEqual(t.label, "红色圆锥")
+
+        self._detecting("hollow_cube")
+        t = self._scan(svc)[0]
+        self.assertEqual(t.category, "hollow_cube|red|")
+        self.assertEqual(t.label, "红色镂空立方体")
+        self.assertFalse(t.diagnostics.get("color_conflict"))
+        self.assertEqual(real_sha(), expected_sha, "测试结束后真 classes.json 被改动")
 
 
 
