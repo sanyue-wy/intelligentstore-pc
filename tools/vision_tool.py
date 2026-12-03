@@ -292,7 +292,8 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  内角点 列 <input id="ch_c" size="2" value="9"> 行 <input id="ch_r" size="2" value="6"> 方格 <input id="ch_s" size="3" value="20"> mm<br>
  <button onclick="chsnap()">拍一张</button><button onclick="chsolve()">计算内参并写入</button><button onclick="chclear()">清空图片</button>
  <pre id="chst"></pre></details>
- <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label></div>
+ <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label>
+ <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
 <div class="pane" id="p_cam"><p>曝光/增益/白平衡实时生效, 满意后点保存 (写入 vision_config.json, 比赛时锁定)。</p>
  曝光 us <input type="range" id="exp" min="100" max="40000" step="100" oninput="$('expv').innerText=this.value"> <span id="expv"></span><br>
  增益 dB <input type="range" id="gain" min="0" max="24" step="0.5" oninput="$('gainv').innerText=this.value"> <span id="gainv"></span><br>
@@ -756,7 +757,7 @@ def cmd_web(args):
         render_screen(1 if ts else 0, name, 1 if ts else 0, img_path, "分拣中" if ts else "待机").save(buf, "PNG")
         return buf.getvalue()
 
-    view = {"undist": False}
+    view = {"undist": False, "infer": False}
     chess = {"dir": os.path.join(ROOT, "tools", "chess_images"), "cols": 9, "rows": 6, "square": 20.0}
 
     def tray_get():
@@ -1065,9 +1066,16 @@ def cmd_web(args):
                 try:
                     while True:
                         img, _ = svc.get_latest_frame_and_targets()
+                        use_infer = False
+                        if view.get("infer") and hasattr(svc, "get_latest_infer_frame"):
+                            inf = svc.get_latest_infer_frame()
+                            if inf is not None:      # 只读预览: 直接编码, 不画叠加层/不去畸变
+                                img, use_infer = inf, True
                         if img is not None:
                             cal = svc.calibrator
-                            if view["undist"] and cal.camera_matrix is not None:
+                            if use_infer:
+                                pass
+                            elif view["undist"] and cal.camera_matrix is not None:
                                 img = cv2.undistort(img, cal.camera_matrix, cal.dist_coeffs)
                             else:
                                 ov = cal.tray_overlay_px() if cal.tray_mode else {}
@@ -1085,10 +1093,11 @@ def cmd_web(args):
                                 if chess.get("last"):
                                     for q in chess["last"]:
                                         cv2.circle(img, (int(q[0]), int(q[1])), 2, (0, 200, 255), -1)
-                            for p in calib_pts:
-                                cv2.circle(img, (int(p["u"]), int(p["v"])), 5, (255, 0, 255), 2)
-                            for s_ in color_samples:
-                                cv2.circle(img, (int(s_["u"]), int(s_["v"])), 4, (0, 255, 255), 1)
+                            if not use_infer:        # 不往只读的推理副本上画任何东西
+                                for p in calib_pts:
+                                    cv2.circle(img, (int(p["u"]), int(p["v"])), 5, (255, 0, 255), 2)
+                                for s_ in color_samples:
+                                    cv2.circle(img, (int(s_["u"]), int(s_["v"])), 4, (0, 255, 255), 1)
                             ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
                             self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n")
                         time.sleep(0.08)
@@ -1271,7 +1280,17 @@ def cmd_web(args):
             elif u == "/api/chess/clear":
                 self._json(chess_clear())
             elif u == "/api/view":
-                view["undist"] = bool(self._body().get("undist"))
+                body = self._body()
+                if "undist" in body:
+                    view["undist"] = bool(body.get("undist"))
+                if "infer" in body:
+                    on = bool(body.get("infer"))
+                    try:
+                        view["infer"] = bool(svc.set_infer_preview_enabled(on)) if hasattr(
+                            svc, "set_infer_preview_enabled") else False
+                    except Exception:
+                        log.exception("切换推理输入图预览失败")
+                        view["infer"] = False
                 self._json(view)
             elif u == "/api/regress/add":
                 self._json(regress_add(self._body()))

@@ -555,7 +555,8 @@ class GateLevelMatrixTest(_EnvGuard):
         # gate_report() 是只读接口
         gr = svc.gate_report()
         self.assertEqual(len(gr.items), 11)
-        self.assertTrue(gr.fails, "现场配置应至少有 fail 级门禁项")
+        # 现场重新标定后可能已没有 fail 级项 (例如 fit_quality 达标); 至少应有 warn/ok 明细。
+        self.assertTrue(gr.fails or gr.warns, "现场配置应至少有非 ok 的门禁项")
 
     # ---- A3.1: robot_limits 必须与运行期 (limits.py) 用同一个"有效限位来源" ----
     def _robot_limits_item(self, calib, race=False):

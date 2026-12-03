@@ -77,6 +77,10 @@ TRAY_DEFAULTS: Dict = {
     "perspective": "auto",
     # 焦距 (像素), 一般不用填: 优先用棋盘格完整标定的焦距 > 用 cam_height_mm 反推 > 由托盘四角自估 (相机倾斜 >=12°)
     "focal_px": None,
+    # ---- 推理前掩膜 (只作用于送 YOLO 的副本, 不改原图/调试画面)
+    # 内框外扩 mask_margin_mm 后在 z = mask_height_mm 平面上的投影, 与地面内框(z=0)投影取并集/凸包。
+    "mask_margin_mm": 0.0,      # 掩膜在托盘坐标里的外扩量 (mm); 0 = 不外扩
+    "mask_height_mm": None,     # 掩膜取哪个高度平面; None = 取 classes.json 里最大的 height_mm
 }
 
 _AXES = {"tray_x": (1, 0), "-tray_x": (-1, 0), "tray_y": (0, 1), "-tray_y": (0, -1)}
@@ -131,6 +135,23 @@ def outer_tray_pts(cfg: Dict) -> np.ndarray:
     """白色区域四角在托盘坐标里的位置, 顺序 TL TR BR BL。"""
     W, H, r = float(cfg["inner_w_mm"]), float(cfg["inner_h_mm"]), float(cfg.get("rim_mm") or 0)
     return np.float32([[-r, -r], [W + r, -r], [W + r, H + r], [-r, H + r]])
+
+
+def mask_box_pts(cfg: Dict, margin_mm: float = 0.0, per_edge: int = 8) -> np.ndarray:
+    """内框外扩 margin_mm 的闭合边, 沿边加密 (托盘坐标, z 由调用方决定)。
+
+    加密是为了让单应/畸变变换后多边形的边仍然贴合——只取 4 个角点的话,
+    广角镜头下长边中点会向画面中心凹进去。
+    """
+    W, H = float(cfg["inner_w_mm"]), float(cfg["inner_h_mm"])
+    m = float(margin_mm or 0.0)
+    cs = [(-m, -m), (W + m, -m), (W + m, H + m), (-m, H + m)]
+    pts = []
+    for i in range(4):
+        a, b = np.float64(cs[i]), np.float64(cs[(i + 1) % 4])
+        for t in np.linspace(0.0, 1.0, max(2, int(per_edge)), endpoint=False):
+            pts.append(a + (b - a) * t)
+    return np.float32(pts)
 
 
 # ============================================================================ 检测

@@ -465,5 +465,149 @@ class SshBatchModeTest(unittest.TestCase):
                 os.environ["IS_SSH_BATCH"] = old
 
 
+class TestPureShapeSync(unittest.TestCase):
+    """v3: 23 类 "形状+颜色" -> 8 类纯形状的类别同步 (只用临时文件, 不碰真 classes.json)。"""
+
+    PURE_NAMES = ["tetrahedron", "hollow_cube", "cylinder",
+                  "regular_hexagonal_prism", "triangular_prism",
+                  "triangular_pyramid", "hemisphere", "cone"]
+    SHAPE_CN = {"tetrahedron": "tetrahedron", "hollow_cube": "hollow_cube",
+                "cylinder": "cylinder", "regular_hexagonal_prism": "regular_hexagonal_prism",
+                "triangular_prism": "tri_prism", "triangular_pyramid": "triangular_pyramid",
+                "hemisphere": "hemisphere", "cone": "cone"}
+    DISPLAY_CN = {"tetrahedron": "四面体", "hollow_cube": "镂空立方体", "cylinder": "圆柱",
+                  "regular_hexagonal_prism": "正六棱柱", "triangular_prism": "三棱柱",
+                  "triangular_pyramid": "三棱锥", "hemisphere": "半球", "cone": "圆锥"}
+    REAL_CLASSES = os.path.join(ROOT, "vision", "classes.json")
+    # 真实 classes.json 的 hash 在 setUp 里动态记录: 现场标定会合法改变它,
+    # 测试只负责证明 sync_classes 没有改动它。
+
+    @staticmethod
+    def _sha_lf(path):
+        """Windows 检出是 CRLF; 按 LF 归一化后核对 git blob 的 sha256。"""
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+
+    def setUp(self):
+        self._saved = (cm.CLASSES_JSON, cm.DATA_YAML)
+        self.real_sha = self._sha_lf(self.REAL_CLASSES)   # 本检出 (含现场标定) 的基线
+        self.tmp = tempfile.mkdtemp(prefix="shape8_sync_")
+        self.classes = os.path.join(self.tmp, "classes.json")
+        self.yaml = os.path.join(self.tmp, "data.yaml")
+        with open(self.REAL_CLASSES, "r", encoding="utf-8") as f:
+            real = json.load(f)
+        with open(self.classes, "w", encoding="utf-8") as f:
+            json.dump(real, f, ensure_ascii=False, indent=2)
+        with open(self.yaml, "w", encoding="utf-8") as f:
+            f.write("# test\npath: ./dataset\nnames:\n  0: old\n")
+        cm.CLASSES_JSON, cm.DATA_YAML = self.classes, self.yaml
+        self.addCleanup(self._restore)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _restore(self):
+        cm.CLASSES_JSON, cm.DATA_YAML = self._saved
+
+    def _load(self):
+        with open(self.classes, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_pure_shape_defaults_table(self):
+        self.assertEqual(set(cm.PURE_SHAPE_DEFAULTS), set(self.PURE_NAMES))
+        self.assertEqual(cm.PURE_SHAPE_DEFAULTS["triangular_prism"]["shape_cn"], "tri_prism")
+        self.assertTrue(cm.PURE_SHAPE_DEFAULTS["hollow_cube"]["thin_wall"])
+        for n, d in cm.PURE_SHAPE_DEFAULTS.items():
+            self.assertEqual(d["shape_cn"], self.SHAPE_CN[n], n)
+            self.assertEqual(d["shape_display_cn"], self.DISPLAY_CN[n], n)
+            self.assertEqual(d["height_mm"], 30, n)
+
+    def test_class_lookup_key_fallbacks(self):
+        self.assertEqual(cm._class_lookup_key({"name": "tetrahedron", "id": 0}),
+                         "tetrahedron")
+        self.assertEqual(cm._class_lookup_key({"id": "legacy_name"}), "legacy_name")
+        self.assertIsNone(cm._class_lookup_key({"id": 3}))       # 整数 id 不能当类名
+        self.assertIsNone(cm._class_lookup_key({}))
+
+    def test_migrate_23_to_8(self):
+        before = self._sha_lf(self.REAL_CLASSES)
+        added, unused = cm.sync_classes(self.PURE_NAMES)
+        self.assertEqual(added, self.PURE_NAMES)     # 旧 23 类按中文 name 存, 一个都匹配不上
+        self.assertEqual(len(unused), 23)
+
+        data = self._load()
+        classes = data["classes"]
+        self.assertEqual(len(classes), 8)
+        for i, c in enumerate(classes):
+            n = self.PURE_NAMES[i]
+            self.assertIsInstance(c["id"], int, c)
+            self.assertEqual(c["id"], i, c)
+            self.assertIsInstance(c["name"], str, c)
+            self.assertEqual(c["name"], n, c)
+            self.assertEqual(c["shape_cn"], self.SHAPE_CN[n], c)
+            self.assertEqual(c["shape_display_cn"], self.DISPLAY_CN[n], c)
+            self.assertIsNone(c["color"], c)
+            self.assertNotIn("model_color", c, c)
+            self.assertEqual(c["height_mm"], 30, c)
+            if n == "hollow_cube":
+                self.assertTrue(c["thin_wall"], c)
+            else:
+                self.assertNotIn("thin_wall", c, c)
+
+        # 旧类别全部进 _unused_classes, 不丢现场元数据
+        self.assertEqual(len(data["_unused_classes"]), 23)
+        self.assertIn("红色镂空立方体",
+                      {c.get("name") for c in data["_unused_classes"]})
+        # 色名: 空串补默认, 非空自定义保留
+        cn = data["color_names"]
+        for k, v in cm.DEFAULT_COLOR_NAMES.items():
+            self.assertTrue(cn.get(k), "color_names[%s] 未补齐" % k)
+        self.assertEqual(cn["orange"], "橙色")        # 现场原值
+        self.assertEqual(cn["red"], "红色")           # 原为空串
+
+        # data.yaml 同步成 0..7 英文类名
+        with open(self.yaml, encoding="utf-8") as f:
+            y = f.read()
+        for i, n in enumerate(self.PURE_NAMES):
+            self.assertIn("  %d: %s" % (i, n), y)
+
+        # .bak 保留, 真 classes.json 一个字节都没变
+        self.assertTrue(os.path.exists(self.classes + ".bak"))
+        self.assertEqual(self._sha_lf(self.REAL_CLASSES), before)
+        self.assertEqual(before, self.real_sha)
+
+    def test_resync_preserves_manual_metadata(self):
+        cm.sync_classes(self.PURE_NAMES)
+        data = self._load()
+        for c in data["classes"]:
+            if c["name"] == "cylinder":
+                c["height_mm"] = 27
+                c["proj_h_mm"] = 12.5
+            if c["name"] == "tetrahedron":
+                c["thin_wall"] = False
+        with open(self.classes, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+        cm.sync_classes(self.PURE_NAMES)             # 二次同步必须幂等
+        data = self._load()
+        by_name = {c["name"]: c for c in data["classes"]}
+        self.assertEqual(len(data["classes"]), 8)
+        self.assertEqual(by_name["cylinder"]["height_mm"], 27)
+        self.assertEqual(by_name["cylinder"]["proj_h_mm"], 12.5)
+        self.assertIs(by_name["tetrahedron"]["thin_wall"], False)
+        self.assertTrue(by_name["hollow_cube"]["thin_wall"])
+
+    def test_load_class_names_returns_strings(self):
+        from vision.yolo_engine import load_class_names
+        p = os.path.join(self.tmp, "engine_classes.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"classes": [
+                {"id": 0, "name": "tetrahedron"},
+                {"id": 1},
+                {"id": "legacy_name"},
+                {"id": 3, "name": ""},
+            ]}, f)
+        self.assertEqual(load_class_names(p),
+                         ["tetrahedron", "1", "legacy_name", "3"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
