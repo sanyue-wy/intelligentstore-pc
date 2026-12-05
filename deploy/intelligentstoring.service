@@ -21,7 +21,7 @@
 #     + RestartSec=60，失败每 60s 重试一次。
 # ============================================================================
 Description=STM32 智能分拣上位机 - 容器 intelligentstoring 保活与依赖自愈
-Documentation=file:/usr/local/share/doc/intelligentstoring/OPERATIONS.md
+Documentation=file:/usr/local/share/doc/intelligentstoring/QUICKSTART.md
 After=docker.service network-online.target lightdm.service graphical.target
 Wants=network-online.target
 Requires=docker.service

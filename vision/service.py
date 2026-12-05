@@ -79,6 +79,9 @@ class VisionService(VisionServiceBase):
         self.last_scan: Dict[str, Any] = {}
         # A2: 上一次 scan 被限位拦下的目标 (列表, 供调试台/复盘取证据); scan() 返回结构不变
         self.last_scan_rejects: List[Dict[str, Any]] = []
+        # 本帧「检测门禁」拒绝明细 (硬丢/长宽比/面积等), 与 A2 越界拦截的 last_scan_rejects 分开
+        self.last_scan_det_rejects: List[Dict[str, Any]] = []
+        self._infer_preview_enabled = False
         self.warnings: List[str] = list(self.cfg.warnings)   # 启动时的配置告警, 不再追加运行期事件
         self._tray_event: tuple = (0.0, "")
 
@@ -206,6 +209,26 @@ class VisionService(VisionServiceBase):
         f, _, _ = self._grabber.latest()
         return f.copy() if f is not None else None
 
+    # ------------------------------------------------------------ 推理输入图预览 (只读)
+    def set_infer_preview_enabled(self, enabled: bool) -> bool:
+        """打开/关闭「推理输入图」只读预览。比赛模式下强制关闭并返回 False。"""
+        from .config import race_mode
+        on = bool(enabled) and not race_mode()
+        self._infer_preview_enabled = on
+        det = self.detector
+        if hasattr(det, "save_infer_preview"):
+            det.save_infer_preview = on
+            if not on:
+                det.last_infer_frame = None
+        return on
+
+    def get_latest_infer_frame(self) -> Optional[np.ndarray]:
+        """最近一帧送引擎的图 (按引用, 不要原地修改)。比赛模式下恒为 None。"""
+        from .config import race_mode
+        if race_mode() or not self._infer_preview_enabled:
+            return None
+        return getattr(self.detector, "last_infer_frame", None)
+
     def get_fresh_frames(self, n: int = 1, timeout_s: float = 2.0, skip: int = 0) -> List[np.ndarray]:
         if not self._grabber:
             return []
@@ -235,9 +258,12 @@ class VisionService(VisionServiceBase):
         if not frames:
             msg = self._grabber.last_error if self._grabber else "视觉服务未启动"
             logger.error("scan: 没有取到新图像 (%s)", msg or "相机无图")
-            self.last_scan = {"ok": False, "error": msg or "no_frame", "time": time.time()}
+            self.last_scan_det_rejects = []
+            self.last_scan = {"ok": False, "error": msg or "no_frame", "det_rejects": [],
+                              "time": time.time()}
             return [], None
         n_conf = 0
+        det_rejects: List[Dict[str, Any]] = []
         try:
             with self._detect_lock:
                 self._update_tray(frames)
@@ -248,10 +274,12 @@ class VisionService(VisionServiceBase):
                 else:
                     ref = frames[-1]
                     targets = det.detect(ref)
+                det_rejects = list(getattr(det, "det_rejects", []) or [])
                 n_conf = self._arbitrate_colors(targets)     # A1: 颜色冲突仲裁 (先于绘制, 画面才能标出)
                 ann = det.annotate(ref, targets) if ref is not None else None
         except Exception:
             logger.exception("scan: 识别异常, 本次按无目标处理")
+            self.last_scan_det_rejects = []
             return [], frames[-1]
         t2 = time.perf_counter()
         targets.sort(key=lambda t: -t.confidence)
@@ -264,10 +292,12 @@ class VisionService(VisionServiceBase):
         with self._lock:
             self._latest_targets = list(kept)
             self._latest_annotated = ann
+        self.last_scan_det_rejects = det_rejects
         self.last_scan = {"ok": True, "frames": len(frames), "targets": len(kept),
                           "limit_rejected": len(rejects),
                           "grab_ms": round((t1 - t0) * 1e3, 1), "detect_ms": round((t2 - t1) * 1e3, 1),
                           "rejected": dict(getattr(self.detector, "rejected", {}) or {}),
+                          "det_rejects": det_rejects,
                           "color_conflicts": n_conf,
                           "time": time.time()}
         logger.info("scan: %d 帧 -> %d 件 (取图 %.0f ms, 识别 %.0f ms) %s",
@@ -394,9 +424,11 @@ class VisionService(VisionServiceBase):
         return conflicts
 
     def _label_for(self, t: VisionTarget, color: str) -> str:
-        """按 color_names 的中文色名 + shape 重算显示名 (与 _build_target 的规则一致)。"""
+        """按 detector 的确定性规则重算显示名 (与 _build_target 完全一致)。"""
+        from .yolo_detector import display_label_for   # 函数级导入, 避免装配期循环依赖
+        meta = (getattr(self.detector, "class_meta", {}) or {}).get(t.class_name, {})
         cn = getattr(self.detector, "color_cn", {}) or {}
-        return str(cn.get(color, color)) + str(t.shape or "")
+        return display_label_for(meta, color, cn, t.shape or "")
 
     # ================================================================== A3 门禁
     def gate_report(self):
@@ -601,7 +633,13 @@ class VisionService(VisionServiceBase):
     def _update_tray(self, frames, force: bool = True):
         """托盘模式: 用新帧刷新托盘定位; 未手动设 ROI 时把托盘内框设为 ROI。调用方持有 _detect_lock。"""
         cal = self.calibrator
-        if not getattr(cal, "tray_mode", False) or not frames:
+        if not getattr(cal, "tray_mode", False):
+            # 托盘模式关闭 (或标定被重置成无托盘): 清掉旧推理掩膜, 让 detector 回退 self.roi
+            if getattr(self.detector, "_infer_mask_poly", None) is not None \
+                    and hasattr(self.detector, "set_infer_mask_poly"):
+                self.detector.set_infer_mask_poly([])
+            return
+        if not frames:
             return
         try:
             todo = frames if not cal.tray_tracker.locked_live else frames[-1:]
@@ -617,8 +655,31 @@ class VisionService(VisionServiceBase):
             if changed and cal.tray_cfg.get("auto_roi", True) and not self.cfg.detect.get("roi") \
                     and hasattr(self.detector, "set_roi"):
                 self.detector.set_roi(cal.tray_roi_px())
+            # 推理掩膜与中心点 ROI 分开注入: 托盘位姿变化/首次锁定时刷新 (位姿失败则清空 -> 回退 ROI)
+            # stale: 标定被 set_intrinsics/configure_tray 重置后 tray_H/tray_pose 变 None,
+            #        此时 changed 恒为 False, 必须显式清掉旧多边形, 不能沿用旧内参几何。
+            has_mask = getattr(self.detector, "_infer_mask_poly", None) is not None
+            stale = has_mask and (cal.tray_H is None or cal.tray_pose is None)
+            if changed or stale or not has_mask:
+                self._refresh_infer_mask()
         except Exception:
             logger.exception("托盘定位异常")
+
+    def _refresh_infer_mask(self):
+        """把托盘几何投影成推理掩膜多边形, 单独注入 detector (不动中心点判定 self.roi)。"""
+        det = self.detector
+        if not hasattr(det, "set_infer_mask_poly"):
+            return
+        poly = []
+        try:
+            cal = self.calibrator
+            if hasattr(cal, "infer_mask_poly_px"):
+                max_h = det.max_class_height_mm() if hasattr(det, "max_class_height_mm") else None
+                poly = cal.infer_mask_poly_px(max_h)
+        except Exception:
+            logger.exception("推理掩膜生成失败 (本次回退 ROI)")
+            poly = []
+        det.set_infer_mask_poly(poly)
 
     def _heartbeat(self):
         g = self._grabber

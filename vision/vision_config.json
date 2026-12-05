@@ -12,7 +12,13 @@
     "require_info: true 时 category 第三段必须是可解出的信息 (classes.json 的 info / 二维码), 解不出写 \"unknown\" 并把置信度压到 detect.require_info_conf 触发抖料重扫; 默认 false = 旧行为。",
     "detect.qr_budget_ms: 二维码解码时间预算, 按整次 scan 计 (不是每件); 0 = 本次 scan 不解码。解码器/耗时/是否耗尽写在每个目标的 diagnostics 里。",
     "scan.match_ratio / match_px_min (A5): 多帧融合的匹配半径 = max(match_px_min, match_ratio × min(框宽, 框高)); 半径按目标大小自适应, 小件不会被大件的匹配半径吃掉。match_ratio <= 0 时退回旧的固定 match_px。",
-    "parallax_factor_thin: 薄壁件(classes.json thin_wall=true)专用视差系数; null=用 parallax_factor; classes.json 的 proj_h_mm 优先级最高(A8)"
+    "parallax_factor_thin: 薄壁件(classes.json thin_wall=true)专用视差系数; null=用 parallax_factor; classes.json 的 proj_h_mm 优先级最高(A8)",
+    "detect.mask_outside_roi: 有托盘推理掩膜(无位姿时回退 detect.roi)时, 把送模型的副本外部涂黑/填均值; 原图/调试画面/GrabCut/HSV 一律不受影响。",
+    "detect.roi_mask_inset_px / roi_mask_fill: 掩膜内缩微调(px, 内缩后全空回退未内缩)与外部填充 black|tray_mean。",
+    "detect.hard_drop_roi_overlap / soft_roi_overlap: 框面积落在掩膜内的比例 overlap。overlap < hard(建议 0.30) 在 _keep 硬丢; hard <= overlap < soft(建议 0.75) 在多帧融合后把置信度压到 soft_conf_cap, 交给 UI 抖料重扫。",
+    "detect.soft_conf_cap: 软闸压到的置信度, 必须小于 UI 的 COMMIT_CONF 默认 0.45, 否则压了也不会触发抖料。",
+    "detect.max_aspect_ratio: 0=只记录 diagnostics['aspect_ratio'] 不拦截; 显式配置(建议 >=4.0)才把长宽比超限的框记为 bad_aspect 丢弃。",
+    "托盘掩膜高度/外扩在 calib_config.json 的 tray 段: mask_height_mm(null=取 classes.json 最大 height_mm) / mask_margin_mm。"
   ],
   "backend": "yolo",
   "require_info": false,
@@ -49,7 +55,14 @@
     "min_area_px": 250,
     "max_area_px": 0,
     "roi": [],
-    "edge_margin_px": 0
+    "edge_margin_px": 0,
+    "mask_outside_roi": true,
+    "roi_mask_inset_px": 0,
+    "roi_mask_fill": "black",
+    "hard_drop_roi_overlap": 0.0,
+    "soft_roi_overlap": 0.0,
+    "soft_conf_cap": 0.40,
+    "max_aspect_ratio": 0.0
   },
   "scan": {
     "frames": 5,

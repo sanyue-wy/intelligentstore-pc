@@ -7,7 +7,7 @@
     2. ./convert.sh
        -> 板上导出 ONNX、与 .pt 逐框对拍、同步 classes.json, 立即可用 (CPU 推理)
        -> 自动把 ONNX + 校准数据发给笔记本 (WSL) 编译, 取回 .bin, 板上与 ONNX 对比, 一致就切到 BPU
-    笔记本只需一次性配置 (见 tools/GUIDE.md "笔记本编译机"):
+    笔记本只需一次性配置 (见 tools/QUICKSTART.md "笔记本编译机"):
        ./convert.sh --setup-remote 用户名@笔记本IP            (Windows + WSL, 默认)
        ./convert.sh --setup-remote 用户名@笔记本IP --remote-type linux
     为什么要笔记本: 地瓜编译器 hb_mapper 只有 x86_64 版本 (pip 包 rdkx5-yolo-mapper 只提供
@@ -74,6 +74,36 @@ DEFAULT_DOCKER = "openexplorer/ai_toolchain_ubuntu_20_x5_cpu:v1.2.8"
 IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 ON_BOARD = platform.machine().lower() in ("aarch64", "arm64")
 TOTAL_STEPS = 9
+
+# ---------------------------------------------------------------------------
+# 纯形状模型 (best_1121, 8 类) 的默认元数据。
+#   shape_cn          = 英文规范形状键, 继续作为 category 第一段 / UI 映射口径;
+#   shape_display_cn  = 大屏中文显示名, 只在纯形状模式拼 label 用;
+#   color             = 强制颜色 (纯形状必须为 None, 颜色交给 HSV 投票)。
+# height_mm 先给 30, 上板后用游标卡尺实测再改。
+# 注意: triangular_prism 的 shape_cn 对齐现役 23 类的 "tri_prism",
+#       保证新旧模型 category 口径不分裂 (见 UI/planner.py 与 vision/GUIDE.md)。
+# ---------------------------------------------------------------------------
+PURE_SHAPE_DEFAULTS = {
+    "tetrahedron": {"shape_cn": "tetrahedron", "shape_display_cn": "四面体", "height_mm": 30},
+    "hollow_cube": {"shape_cn": "hollow_cube", "shape_display_cn": "镂空立方体",
+                    "height_mm": 30, "thin_wall": True},
+    "cylinder": {"shape_cn": "cylinder", "shape_display_cn": "圆柱", "height_mm": 30},
+    "regular_hexagonal_prism": {"shape_cn": "regular_hexagonal_prism",
+                                "shape_display_cn": "正六棱柱", "height_mm": 30},
+    "triangular_prism": {"shape_cn": "tri_prism", "shape_display_cn": "三棱柱", "height_mm": 30},
+    "triangular_pyramid": {"shape_cn": "triangular_pyramid",
+                           "shape_display_cn": "三棱锥", "height_mm": 30},
+    "hemisphere": {"shape_cn": "hemisphere", "shape_display_cn": "半球", "height_mm": 30},
+    "cone": {"shape_cn": "cone", "shape_display_cn": "圆锥", "height_mm": 30},
+}
+
+# color_names 为空串时补默认中文色名 (不覆盖现场已填的自定义值)。
+DEFAULT_COLOR_NAMES = {
+    "red": "红色", "orange": "橙色", "yellow": "黄色", "green": "绿色",
+    "light_blue": "浅蓝", "blue": "蓝色", "purple": "紫色",
+    "black": "黑色", "white": "白色", "gray": "灰色",
+}
 
 
 def step(n, msg):
@@ -409,7 +439,8 @@ def apply_classes(names, no_sync=False):
     added, unused = sync_classes(names)
     print("  classes.json 同步完成 (原文件备份为 classes.json.bak)")
     if added:
-        warn(f"新类别 {added} 已用默认元数据补齐: 请在 classes.json 填 shape_cn(中文名)/color/height_mm")
+        warn(f"新类别 {added} 已用默认元数据补齐: 请在 classes.json 填 "
+             f"shape_cn(英文形状键)/shape_display_cn(中文名)/height_mm (color 保持 null)")
     if unused:
         print(f"  模型中已不存在的类别移到 _unused_classes: {unused}")
 
@@ -546,22 +577,82 @@ def run_regression(onnx_path, names, reg_dir=None):
 
 
 # ============================================================================ 4. 类别同步
+def _class_lookup_key(c):
+    """旧条目按类名匹配; 兼容历史文件里 name 缺失、id 直接写成字符串的情况。"""
+    name = c.get("name")
+    if isinstance(name, str) and name:
+        return name
+    cid = c.get("id")
+    if isinstance(cid, str) and cid:
+        return cid
+    return None
+
+
+def _build_synced_entry(name, idx, old=None):
+    """按纯形状方案生成一条 classes.json 条目。
+
+    保留旧条目里的人工元数据 (shape_cn / shape_display_cn / height_mm /
+    proj_h_mm / thin_wall), 但强制 color=None 并去掉 model_color —— 颜色一律
+    交给 HSV 投票, 不能再从类名里带出来。
+    """
+    old = old or {}
+    default = PURE_SHAPE_DEFAULTS.get(name, {})
+    entry = {
+        "id": int(idx),
+        "name": str(name),
+        "shape_cn": old.get("shape_cn") or default.get("shape_cn") or str(name),
+    }
+    disp = old.get("shape_display_cn") or default.get("shape_display_cn")
+    if disp:
+        entry["shape_display_cn"] = str(disp)
+    entry["color"] = None
+    entry["height_mm"] = old.get("height_mm", default.get("height_mm", 30))
+    for k in ("proj_h_mm", "thin_wall"):
+        if k in old:
+            entry[k] = old[k]
+        elif k in default:
+            entry[k] = default[k]
+    return entry
+
+
 def sync_classes(names):
     data = {}
     if os.path.exists(CLASSES_JSON):
         with open(CLASSES_JSON, "r", encoding="utf-8") as f:
             data = json.load(f)
         shutil.copy(CLASSES_JSON, CLASSES_JSON + ".bak")
-    old = {c["id"]: c for c in data.get("classes", []) if isinstance(c, dict)}
-    old.update({c["id"]: c for c in data.get("_unused_classes", []) if isinstance(c, dict) and c["id"] not in old})
-    new_list, added = [], []
-    for n in names:
-        if n in old:
-            new_list.append(old[n])
-        else:
+    old = {}
+    for c in data.get("classes", []):
+        if isinstance(c, dict):
+            key = _class_lookup_key(c)
+            if key is not None:
+                old[key] = c
+    for c in data.get("_unused_classes", []):
+        if isinstance(c, dict):
+            key = _class_lookup_key(c)
+            if key is not None and key not in old:
+                old[key] = c
+
+    new_list, added, used_keys = [], [], set()
+    for idx, n in enumerate(names):
+        n = str(n)
+        prev = old.get(n)
+        if prev is None:
             added.append(n)
-            new_list.append({"id": n, "shape_cn": n, "color": None, "height_mm": 30})
-    unused = [c for k, c in old.items() if k not in names]
+        else:
+            used_keys.add(n)
+        new_list.append(_build_synced_entry(n, idx, prev))
+
+    # 顶层色名: 只补空串/缺失, 不覆盖现场已经填好的自定义值。
+    color_names = data.get("color_names")
+    if not isinstance(color_names, dict):
+        color_names = {}
+    for k, v in DEFAULT_COLOR_NAMES.items():
+        if not color_names.get(k):
+            color_names[k] = v
+    data["color_names"] = color_names
+
+    unused = [c for k, c in old.items() if k not in used_keys]
     data["classes"] = new_list
     if unused:
         data["_unused_classes"] = unused
@@ -569,7 +660,8 @@ def sync_classes(names):
         del data["_unused_classes"]
     write_json(CLASSES_JSON, data)
     try:
-        lines = open(DATA_YAML, encoding="utf-8").read().split("names:")[0]
+        with open(DATA_YAML, encoding="utf-8") as f:
+            lines = f.read().split("names:")[0]
         with open(DATA_YAML, "w", encoding="utf-8") as f:
             f.write(lines + "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(names)))
     except Exception:
@@ -740,6 +832,8 @@ def _ssh_base(cfg):
          "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/.cvt_ssh_%r@%h_%p",
          "-o", "ControlPersist=600", "-o", "StrictHostKeyChecking=accept-new",
          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15"]
+    if os.environ.get("IS_SSH_BATCH") == "1":
+        c += ["-o", "BatchMode=yes"]
     if os.path.exists(SSH_KEY):
         c += ["-i", SSH_KEY]
     return c + [cfg["remote"]]
@@ -841,7 +935,7 @@ def cmd_setup_remote(a):
     print("  " + out.replace("\n", "\n  "))
     if not good:
         die("连不上编译机。检查: 笔记本和板子同一网络 / Windows 已开启 OpenSSH Server / 防火墙放行 22 端口 / "
-            "WSL 已安装 (Windows 模式)。详见 tools/GUIDE.md")
+            "WSL 已安装 (Windows 模式)。详见 tools/QUICKSTART.md")
     if not has_hb:
         if a.install_remote:
             print("在笔记本 WSL 里安装 rdkx5-yolo-mapper ...")
