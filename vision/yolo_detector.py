@@ -144,7 +144,11 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         self.wb_enabled = bool(_col_cfg.get("tray_white_balance", False))
         self.wb_gain_min = float(_col_cfg.get("wb_gain_min", 0.7) or 0.7)
         self.wb_gain_max = float(_col_cfg.get("wb_gain_max", 1.4) or 1.4)
-        self.wb_min_pixels = int(float(_col_cfg.get("wb_min_pixels", 200) or 0))
+        self.wb_min_pixels = max(1, int(float(_col_cfg.get("wb_min_pixels", 200) or 0)))
+        saturation_max = _col_cfg.get("wb_saturation_max", 70)
+        brightness_min = _col_cfg.get("wb_brightness_min", 150)
+        self.wb_saturation_max = int(float(70 if saturation_max is None else saturation_max))
+        self.wb_brightness_min = int(float(150 if brightness_min is None else brightness_min))
         self._wb_gain: Optional[np.ndarray] = None
         self._wb_info: dict = {"reason": "disabled" if not self.wb_enabled else "not_run",
                                "pixels": 0, "gain": None, "means": None}
@@ -768,6 +772,8 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                 "gain_min": float(getattr(self, "wb_gain_min", 0.7)),
                 "gain_max": float(getattr(self, "wb_gain_max", 1.4)),
                 "min_pixels": int(getattr(self, "wb_min_pixels", 200)),
+                "saturation_max": int(getattr(self, "wb_saturation_max", 70)),
+                "brightness_min": int(getattr(self, "wb_brightness_min", 150)),
                 "reason": info.get("reason"),
                 "pixels": info.get("pixels", 0),
                 "means": info.get("means")}
@@ -801,8 +807,9 @@ class YoloWorkpieceDetector(WorkpieceDetector):
     def _update_tray_wb(self, frame: np.ndarray, boxes) -> None:
         """A6: 白斑法自算三通道增益 (每次 scan 一次; 自实现, 不用 scipy/新依赖)。
 
-        取样 = 托盘内框内 & 低饱和 (S <= hsv.white_s_max) & 高亮度 (V >= hsv.white_v_min)
-        & 不在任何检测框内; 增益 = 目标白亮度 (白斑三通道均值, 即把偏色的"白"拉回中性) /
+        取样 = 托盘内框内 & S <= wb_saturation_max & V >= wb_brightness_min
+        & 不在任何检测框内。取样门限独立于类别颜色阈值, 以适配略偏暖的浅色托盘。
+        增益 = 目标白亮度 (参考样本三通道均值, 把光照偏色拉回中性) /
         该通道均值, 限幅 [wb_gain_min, wb_gain_max] 后缓存。纯中性白斑 -> 增益恒为 1.0。
         像素不足 ``wb_min_pixels`` -> **沿用上次增益**。
         只写 self._wb_gain, 不动任何图像; 应用点在 _vote_color 的裁剪图。
@@ -811,7 +818,8 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             return
         poly = self._tray_region()
         if poly is None:
-            self._wb_info.update({"reason": "no_tray"})
+            self._wb_gain = None
+            self._wb_info.update({"reason": "no_tray", "pixels": 0, "means": None})
             logger.debug("托盘白基准: 拿不到托盘内框/ROI, 跳过归一化")
             return
         h, w = frame.shape[:2]
@@ -822,15 +830,16 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             cv2.rectangle(region, (int(x1) - pad, int(y1) - pad),
                           (int(x2) + pad, int(y2) + pad), 0, -1)
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        s_max = float(self.hsv_cfg.get("white_s_max", 45) or 45)
-        v_min = float(self.hsv_cfg.get("white_v_min", 150) or 150)
-        sel = (region > 0) & (hsv[:, :, 1] <= s_max) & (hsv[:, :, 2] >= v_min)
+        sel = ((region > 0)
+               & (hsv[:, :, 1] <= self.wb_saturation_max)
+               & (hsv[:, :, 2] >= self.wb_brightness_min))
         n = int(np.count_nonzero(sel))
-        if n < int(getattr(self, "wb_min_pixels", 200)):
-            self._wb_info.update({"reason": "too_few_pixels", "pixels": n})
+        means = ([float(frame[:, :, i][sel].mean()) for i in range(3)] if n else None)
+        if n < self.wb_min_pixels or means is None:
+            self._wb_info.update({"reason": "too_few_pixels", "pixels": n,
+                                  "min_pixels": self.wb_min_pixels, "means": means})
             logger.debug("托盘白基准像素不足 (%d < %d), 沿用上次增益", n, self.wb_min_pixels)
             return
-        means = [float(frame[:, :, i][sel].mean()) for i in range(3)]        # B G R
         target = float(np.mean(means)) or 1.0
         gain = np.array([min(self.wb_gain_max, max(self.wb_gain_min, target / (m or 1.0)))
                          for m in means], dtype=np.float32)

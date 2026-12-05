@@ -1460,7 +1460,7 @@ class TestTrayWhiteBalance(unittest.TestCase):
 
     # ---------------------------------------------------------------- IS_* 覆盖
     def test_wb_env_overrides(self):
-        """IS_TRAY_WB / _GAIN_MIN / _GAIN_MAX / _MIN_PIXELS 覆盖配置段与 detector 属性。"""
+        """托盘白基准的开关、门限和增益配置由环境变量覆盖。"""
         import json
         import os
         from vision.config import load_vision_config
@@ -1472,7 +1472,9 @@ class TestTrayWhiteBalance(unittest.TestCase):
                "IS_TRAY_WB": "1",
                "IS_TRAY_WB_GAIN_MIN": "0.8",
                "IS_TRAY_WB_GAIN_MAX": "1.2",
-               "IS_TRAY_WB_MIN_PIXELS": "333"}
+               "IS_TRAY_WB_MIN_PIXELS": "333",
+               "IS_TRAY_WB_S_MAX": "72",
+               "IS_TRAY_WB_V_MIN": "160"}
         with unittest.mock.patch.dict(os.environ, env):
             cfg = load_vision_config()
             det = YoloWorkpieceDetector(CoordinateCalibrator(config_path=calib_path),
@@ -1481,14 +1483,38 @@ class TestTrayWhiteBalance(unittest.TestCase):
         self.assertEqual(cfg.color["source"], "hsv")
         self.assertTrue(cfg.color["tray_white_balance"])
         self.assertEqual((cfg.color["wb_gain_min"], cfg.color["wb_gain_max"],
-                          cfg.color["wb_min_pixels"]), (0.8, 1.2, 333))
+                          cfg.color["wb_min_pixels"], cfg.color["wb_saturation_max"],
+                          cfg.color["wb_brightness_min"]), (0.8, 1.2, 333, 72, 160))
         self.assertTrue(det.wb_enabled)
-        self.assertEqual((det.wb_gain_min, det.wb_gain_max, det.wb_min_pixels), (0.8, 1.2, 333))
+        self.assertEqual((det.wb_gain_min, det.wb_gain_max, det.wb_min_pixels,
+                          det.wb_saturation_max, det.wb_brightness_min),
+                         (0.8, 1.2, 333, 72, 160))
         self.assertEqual(det.wb_info()["min_pixels"], 333)
+        self.assertEqual(det.wb_info()["saturation_max"], 72)
+        self.assertEqual(det.wb_info()["brightness_min"], 160)
         with unittest.mock.patch.dict(os.environ, dict(env, IS_TRAY_WB="0")):
             cfg_off = load_vision_config()
         self.assertFalse(cfg_off.color["tray_white_balance"])
-        self.assertEqual(cfg_off.color["wb_min_pixels"], 333)   # 限幅类覆盖不受开关影响
+        self.assertEqual(cfg_off.color["wb_min_pixels"], 333)   # 参数覆盖不受开关影响
+        self.assertEqual(cfg_off.color["wb_saturation_max"], 72)
+        self.assertEqual(cfg_off.color["wb_brightness_min"], 160)
+
+    def test_wb_sampling_uses_independent_saturation_limit_for_tan_tray(self):
+        import cv2
+
+        det = self._det(color={"tray_white_balance": True},
+                        hsv=dict(self.HSV, white_s_max=44, white_v_min=150))
+        tray_hsv = np.empty((480, 640, 3), np.uint8)
+        tray_hsv[:] = (18, 55, 230)
+        frame = cv2.cvtColor(tray_hsv, cv2.COLOR_HSV2BGR)
+        det._tray_region = lambda: np.array([[10, 10], [630, 10], [630, 470], [10, 470]], np.float32)
+
+        det._update_tray_wb(frame, [])
+
+        info = det.wb_info()
+        self.assertEqual(det.wb_saturation_max, 70)
+        self.assertEqual(info["reason"], "ok")
+        self.assertGreater(info["pixels"], det.wb_min_pixels)
 
     # ---------------------------------------------------------------- 关闭 = 零影响
     def test_disabled_is_identical_to_baseline(self):
@@ -1571,7 +1597,8 @@ class TestTrayWhiteBalance(unittest.TestCase):
                       self.BLUE)
 
     def test_gain_is_clamped_to_config_limits(self):
-        det = self._det(color={"tray_white_balance": True},
+        det = self._det(color={"tray_white_balance": True,
+                               "wb_saturation_max": 255, "wb_brightness_min": 100},
                         hsv=dict(self.HSV, white_s_max=250, white_v_min=100))
         f = np.zeros((480, 640, 3), np.uint8)
         f[:, :] = (20, 200, 255)                             # 极端偏色: B 很暗 -> 增益要撞上限

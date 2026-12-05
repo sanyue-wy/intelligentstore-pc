@@ -294,18 +294,26 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <pre id="chst"></pre></details>
  <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label>
  <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
-<div class="pane" id="p_cam"><p>曝光/增益/白平衡实时生效, 满意后点保存 (写入 vision_config.json, 比赛时锁定)。</p>
+<div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p>
  曝光 us <input type="range" id="exp" min="100" max="40000" step="100" oninput="$('expv').innerText=this.value"> <span id="expv"></span><br>
  增益 dB <input type="range" id="gain" min="0" max="24" step="0.5" oninput="$('gainv').innerText=this.value"> <span id="gainv"></span><br>
  白平衡 K <input type="range" id="wb" min="2500" max="7500" step="100" oninput="$('wbv').innerText=this.value"> <span id="wbv"></span><br>
- <button onclick="camset(false)">应用</button><button onclick="camset(true)">应用并保存</button><pre id="camst"></pre></div>
+ <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><pre id="camst"></pre>
+ <div style="border-top:1px solid #444;margin-top:12px;padding-top:8px"><b>托盘白基准</b>
+ <p class="dim">托盘参考增益用于 HSV 颜色投票。参数应用后，下一次 Scan 更新样本数和增益。</p>
+ <label><input type="checkbox" id="wbmode"> 启用白基准</label><br>
+ S 饱和度上限 <input type="number" id="wb_smax" min="0" max="255" step="1" style="width:58px">
+ V 亮度下限 <input type="number" id="wb_vmin" min="0" max="255" step="1" style="width:58px"><br>
+ 有效像素至少 <input type="number" id="wb_minpix" min="1" max="50000" step="20" style="width:72px">
+ 增益限幅 <input type="number" id="wb_gainmin" min="0.1" max="1.9" step="0.05" style="width:58px"> ~ <input type="number" id="wb_gainmax" min="0.2" max="2" step="0.05" style="width:58px"><br>
+ <div id="wb_status" class="dim" aria-live="polite">读取托盘参考状态…</div>
+ <button onclick="wbset(false)">仅本次应用</button><button onclick="wbset(true)">应用并保存参考参数</button></div></div>
 <div class="pane" id="p_col"><p>选颜色, 点击画面里该颜色的货物 (每色 5 点以上, 不同位置), 点「生成」写入 classes.json 并立即生效。<b>支持增量补录</b>: 每次只重算本次采到的颜色, 没采到的颜色沿用上次区间; 生成成功后采样列表自动清空, 下次只补采新颜色即可。要修改某个颜色, 重新采它再生成。
 <div class="dim">颜色冲突处理 (Scan 表格里「颜色冲突」列, 画面里洋红框 + 「冲突」字样): <b>按 HSV</b> = 接受 HSV 判定 (本类本次会话生效);
 <b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处后先「预览区间」确认覆盖, 再「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/QUICKSTART.md。</div></p>
  <select id="cname"><option>red</option><option>orange</option><option>yellow</option><option>green</option><option>light_blue</option><option>blue</option><option>purple</option><option>white</option><option>black</option><option>gray</option></select>
  <label><input type="checkbox" id="colmode"> 采样模式</label> <button onclick="colpreview()">预览区间</button><button onclick="colsolve()">生成颜色区间</button><button onclick="colclear()">清空</button><pre id="cols"></pre>
- <div class="dim">托盘白基准归一化 (A6, <b>默认关</b>, <b>[现场待验证]</b>): 每次 scan 从托盘内框取「低饱和 + 高亮度 + 不在检测框内」的像素, 自算 BGR 三通道增益 (限幅 0.7~1.4), <b>只用于颜色投票前的裁剪图</b>, 送模型的那张图不动。现场光线偏色导致颜色误判时才打开; 取样像素不足 (&lt; wb_min_pixels) 就沿用上次增益; 关掉后与旧行为完全一致。</div>
- <label><input type="checkbox" id="wbmode"> 托盘白基准</label> <button onclick="wbset(false)">仅本次</button><button onclick="wbset(true)">应用并保存</button><pre id="wb"></pre></div>
+ </div>
 <div class="pane" id="p_scr"><p>按最近一次 Scan 置信度最高的货物渲染, 与比赛大屏完全相同。</p><img id="scrimg" style="width:100%"></div>
 <div class="pane" id="p_run"><div id="runs"></div><div id="rundetail"></div></div>
 </div>
@@ -315,7 +323,7 @@ const $=id=>document.getElementById(id);
 async function J(u,o){let r=await fetch(u,o);return r.json()}
 function post(u,b){return J(u,{method:'POST',body:JSON.stringify(b||{})})}
 function tab(t){for(let k of ['st','cal','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
- if(t=='cam')camget();if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col'){collist();wbget()}if(t=='tray')trget();if(t=='dist')chget()}
+ if(t=='cam'){camget();wbget()}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
  $('tr_w').value=d.cfg.inner_w_mm||'';$('tr_h').value=d.cfg.inner_h_mm||'';$('tr_rim').value=d.cfg.rim_mm||0;$('tr_rh').value=d.cfg.rim_height_mm||0;$('tr_ch').value=d.cam_height_mm||0;
@@ -364,7 +372,7 @@ async function scan(){$('msg').innerText='扫描中...';let d=await post('/api/s
   h+=`<tr${cf?' style="background:#3a1030"':''}><td>${t.id}</td><td>${t.label}</td><td>${t.class}</td><td>${t.color}</td><td>${t.conf}</td><td>${t.u},${t.v}</td><td>${t.x_mm},${t.y_mm}</td><td>${t.hits}</td>`;
   h+=cf?`<td><span class=bad>HSV=${g.hsv_color} / 类名=${g.model_color}</span><br><button onclick="accHSV('${t.class}','${t.shape}','${g.model_color}','${g.hsv_color}')">按 HSV</button><button onclick="goColor('${g.model_color}')">去颜色页重新采样</button><button onclick="forceColor('${t.class}','${g.hsv_color}')">本类强制颜色</button></td>`:'<td>-</td>';
   h+='</tr>'}
- $('tb').innerHTML=h+'</table>'}
+ $('tb').innerHTML=h+'</table>';await wbget()}
 async function accHSV(cls,shape,mc,hc){let d=await post('/api/color/accept_hsv',{class_name:cls,shape:shape,model_color:mc,hsv_color:hc});
  $('msg').innerText=d.ok?`已接受 HSV=${hc} (本类/本次会话), key=${d.key}`:('失败: '+d.error)}
 function goColor(mc){tab('col');let s=$('cname');if(mc){for(let o of s.options)if(o.value==mc)s.value=mc}
@@ -412,8 +420,21 @@ async function colsolve(){
  $('msg').innerText=d.note||'已生成';
 }
 async function colclear(){await post('/api/color/clear');$('cols').innerText='';$('msg').innerText='已清空待生成采样，已保存的区间不变'}
-async function wbget(){let d=await J('/api/wb');$('wbmode').checked=!!d.enabled;$('wb').innerText='enabled='+!!d.enabled+'  gain='+JSON.stringify(d.gain)+'  reason='+d.reason+'  pixels='+d.pixels+'  限幅='+d.gain_min+'~'+d.gain_max+(d.means?'  白斑均值='+JSON.stringify(d.means):'')}
-async function wbset(save){let d=await post('/api/wb',{enabled:$('wbmode').checked,save});$('wb').innerText=JSON.stringify(d,null,1);wbget()}
+async function wbget(){
+ let d=await J('/api/wb');
+ $('wbmode').checked=!!d.enabled;
+ for(const [id,key,fallback] of [['wb_smax','saturation_max',70],['wb_vmin','brightness_min',150],['wb_minpix','min_pixels',200],['wb_gainmin','gain_min',0.7],['wb_gainmax','gain_max',1.4]])$(id).value=d[key]??fallback;
+ const states={not_run:'等待扫描取样',parameters_changed:'参数已应用，等待下次 Scan',too_few_pixels:`样本不足 ${d.pixels||0}/${d.min_pixels||200} 像素`,no_tray:'未找到托盘内框',ok:'补偿已计算',disabled:'已关闭'};
+ let state=states[d.reason]||d.reason||'等待扫描';
+ if(d.reason==='too_few_pixels')state+=d.gain?'，沿用上次增益':'，当前没有有效增益';
+ $('wb_status').innerText=`${state} · 有效像素 ${d.pixels||0}/${d.min_pixels||200} · S≤${d.saturation_max??70} · V≥${d.brightness_min??150}${d.gain?' · BGR 增益 '+JSON.stringify(d.gain):''}${d.means?' · 样本均值 '+JSON.stringify(d.means):''}`;
+}
+async function wbset(save){
+ const d=await post('/api/wb',{enabled:$('wbmode').checked,saturation_max:Number($('wb_smax').value),brightness_min:Number($('wb_vmin').value),min_pixels:Number($('wb_minpix').value),gain_min:Number($('wb_gainmin').value),gain_max:Number($('wb_gainmax').value),save});
+ if(d.ok===false){$('wb_status').innerText=d.error||'托盘参考参数无效';return}
+ await wbget();
+ $('wb_status').innerText+=save&&typeof d.saved==='string'?' · 参数已保存':' · 参数仅在当前会话生效';
+}
 async function runs(){let d=await J('/api/runs');$('runs').innerHTML='<table><tr><th>时间</th><th>结果</th><th>件数</th><th>用时</th><th>告警</th></tr>'+
  d.runs.map(r=>`<tr onclick="run('${r.id}')" style="cursor:pointer"><td>${r.start}</td><td>${r.result}</td><td>${r.total_done}</td><td>${r.elapsed_s}s</td><td>${r.warnings}</td></tr>`).join('')+'</table>'}
 async function run(id){let r=await J('/api/run?id='+id);let h=`<h4>${id} ${r.result} ${r.total_done} 件 ${r.elapsed_s}s</h4>`+(r.warnings||[]).map(w=>`<div class=bad>${w}</div>`).join('');
@@ -547,29 +568,65 @@ def cmd_web(args):
         info = det.wb_info() if hasattr(det, "wb_info") else {}
         out = dict(info)
         out["saved"] = bool((svc.cfg.color or {}).get("tray_white_balance", False))
-        out["tip"] = ("[现场待验证] 默认关; 只在现场光线偏色导致颜色误判时才打开, "
-                      "并在同一光照/曝光下对比 Scan 结果")
+        out["tip"] = ("有效像素达到门槛后才更新增益。托盘参考增益用于 HSV 颜色投票。")
         return out
 
     def wb_set(body):
-        """A6: 托盘白基准对比开关 (可开/关)。enabled 对本次会话立即生效;
-        save=true 时把 color.tray_white_balance 写回 vision_config.json。"""
+        """更新托盘参考开关和 S/V 取样参数; 可仅应用于会话或写回配置。"""
         col = svc.cfg.color
+        defaults = {"wb_saturation_max": 70, "wb_brightness_min": 150,
+                    "wb_min_pixels": 200, "wb_gain_min": 0.7, "wb_gain_max": 1.4}
+        limits = {
+            "saturation_max": ("wb_saturation_max", 0, 255, int),
+            "brightness_min": ("wb_brightness_min", 0, 255, int),
+            "min_pixels": ("wb_min_pixels", 1, 50000, int),
+            "gain_min": ("wb_gain_min", 0.1, 1.9, float),
+            "gain_max": ("wb_gain_max", 0.2, 2.0, float),
+        }
+        updates = {}
+        for request_key, (config_key, lower, upper, convert) in limits.items():
+            if body.get(request_key) is None:
+                continue
+            try:
+                value = float(body[request_key])
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"{request_key} 必须是数字"}
+            if not lower <= value <= upper:
+                return {"ok": False, "error": f"{request_key} 必须在 {lower} 到 {upper} 之间"}
+            updates[config_key] = convert(value)
+
+        gain_min = updates.get("wb_gain_min", float(col.get("wb_gain_min", defaults["wb_gain_min"])))
+        gain_max = updates.get("wb_gain_max", float(col.get("wb_gain_max", defaults["wb_gain_max"])))
+        if gain_min >= gain_max:
+            return {"ok": False, "error": "增益下限必须小于上限"}
+
+        settings_changed = any(col.get(key, defaults[key]) != value for key, value in updates.items())
+        det = getattr(svc, "detector", None)
+        was_enabled = bool(getattr(det, "wb_enabled", col.get("tray_white_balance", False)))
+        col.update(updates)
         if body.get("enabled") is not None:
             col["tray_white_balance"] = bool(body.get("enabled"))
-        det = getattr(svc, "detector", None)
+        enabled = bool(col.get("tray_white_balance", False))
         if det is not None and hasattr(det, "wb_enabled"):
-            det.wb_enabled = bool(col.get("tray_white_balance", False))
-            if not det.wb_enabled:                 # 关掉后别再用旧增益
+            det.wb_saturation_max = int(col.get("wb_saturation_max", defaults["wb_saturation_max"]))
+            det.wb_brightness_min = int(col.get("wb_brightness_min", defaults["wb_brightness_min"]))
+            det.wb_min_pixels = max(1, int(col.get("wb_min_pixels", defaults["wb_min_pixels"])))
+            det.wb_gain_min = float(col.get("wb_gain_min", defaults["wb_gain_min"]))
+            det.wb_gain_max = float(col.get("wb_gain_max", defaults["wb_gain_max"]))
+            det.wb_enabled = enabled
+            if not enabled or settings_changed or was_enabled != enabled:
                 det._wb_gain = None
-                det._wb_info["reason"] = "disabled"
-                det._wb_info["gain"] = None
+                reason = "disabled" if not enabled else "parameters_changed"
+                det._wb_info.update({"reason": reason, "pixels": 0, "gain": None, "means": None})
         saved = ""
         if body.get("save"):
             from vision.config import DEFAULT_CONFIG_PATH
             path = os.environ.get("IS_VISION_CONFIG") or DEFAULT_CONFIG_PATH
             data = _load_json(path, {})
-            data.setdefault("color", {})["tray_white_balance"] = bool(col.get("tray_white_balance", False))
+            saved_color = data.setdefault("color", {})
+            saved_color["tray_white_balance"] = enabled
+            for key, default in defaults.items():
+                saved_color[key] = col.get(key, getattr(det, key, default) if det is not None else default)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             saved = path

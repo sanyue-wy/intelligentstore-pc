@@ -25,7 +25,9 @@
     IS_TRAY_WB           1/0         (A6 托盘白基准归一化; 默认关)
     IS_TRAY_WB_GAIN_MIN  托盘白基准增益下限 (A6; 默认 0.7)
     IS_TRAY_WB_GAIN_MAX  托盘白基准增益上限 (A6; 默认 1.4)
-    IS_TRAY_WB_MIN_PIXELS 托盘白基准最少白斑像素 (A6; 默认 200, 不足沿用上次增益)
+    IS_TRAY_WB_MIN_PIXELS 托盘白基准最少样本像素 (A6; 默认 200, 不足沿用上次增益)
+    IS_TRAY_WB_S_MAX    托盘白基准取样饱和度上限 S (A6; 默认 70, 独立于分类阈值)
+    IS_TRAY_WB_V_MIN    托盘白基准取样亮度下限 V (A6; 默认 150)
     IS_COMPETITION_LOCK  比赛锁文件路径 (默认 /tmp/is_competition.lock, 见 race_mode())
     IS_REQUIRE_INFO      1/0       (A4 信息维度必填; 默认 0 = 旧行为)
     IS_QR_BUDGET_MS      二维码解码时间预算 (A4; 按整次 scan 计, 默认 500; 0=不解码)
@@ -215,6 +217,10 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
         col["wb_gain_max"] = _num(env["IS_TRAY_WB_GAIN_MAX"])
     if env.get("IS_TRAY_WB_MIN_PIXELS"):
         col["wb_min_pixels"] = int(float(env["IS_TRAY_WB_MIN_PIXELS"]))
+    if env.get("IS_TRAY_WB_S_MAX"):
+        col["wb_saturation_max"] = int(float(env["IS_TRAY_WB_S_MAX"]))
+    if env.get("IS_TRAY_WB_V_MIN"):
+        col["wb_brightness_min"] = int(float(env["IS_TRAY_WB_V_MIN"]))
     if env.get("IS_CONFLICT_TTL_S"):
         col["conflict_ttl_s"] = _num(env["IS_CONFLICT_TTL_S"])
     if env.get("IS_CONFLICT_CONF"):
