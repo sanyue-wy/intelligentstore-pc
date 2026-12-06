@@ -179,9 +179,10 @@ def cmd_regress(args):
     """
     from vision.calibration import CoordinateCalibrator
     from vision.yolo_detector import YoloWorkpieceDetector
+    from tools.model_dataset import compare, detection_rows, images, targets
     det = YoloWorkpieceDetector(CoordinateCalibrator())
     print(det.engine.describe() if det.using_yolo else "YOLO 不可用, HSV 检测")
-    files = sorted(glob.glob(os.path.join(args.dir, "*.jpg")))
+    files = images(args.dir)
     if not files:
         print(f"{args.dir} 里没有图片 (在调试台「复盘」页点「归档」添加)")
         return
@@ -189,8 +190,15 @@ def cmd_regress(args):
     os.makedirs(out, exist_ok=True)
     changed = 0
     for f in files:
-        img = cv2.imread(f)
+        img = cv2.imread(str(f))
         if img is None:
+            continue
+        if f.with_suffix('.txt').is_file() and det.using_yolo:
+            expected = targets(f, det.engine.class_names)
+            detected = detection_rows(img, det.engine.infer(img))
+            hit, same = compare(expected, detected)
+            changed += not same
+            print(f'{f.name}  类别正确 {hit}/{len(expected)}')
             continue
         ts = det.detect(img)
         new = sorted(t.label for t in ts)
@@ -1016,6 +1024,8 @@ def cmd_web(args):
 
     def _settings_reply(handler, fn):
         try:
+            if handler.command == 'POST':
+                _webui_settings._require_write()
             handler._json(fn())
         except (ValueError, KeyError, TypeError) as e:
             handler._json({"ok": False, "error": "参数错误: %s" % e}, 400)
@@ -1254,6 +1264,14 @@ def cmd_web(args):
                     self._send(h.encode(), "text/html; charset=utf-8")
                 else:
                     self.send_error(404)
+            elif _webui_settings is not None and u.path == '/api/settings/candidates':
+                _settings_reply(self, _webui_settings.candidates)
+            elif _webui_settings is not None and u.path == '/api/settings/candidate/classes':
+                _settings_reply(self, lambda: _webui_settings.candidate_classes(q.get('id')))
+            elif _webui_settings is not None and u.path == '/api/settings/dataset':
+                _settings_reply(self, _webui_settings.dataset)
+            elif _webui_settings is not None and u.path == '/api/settings/backups':
+                _settings_reply(self, _webui_settings.backups)
             elif _webui_settings is not None and u.path == "/api/settings/remote":
                 _settings_reply(self, _webui_settings.remote_info)
             elif _webui_settings is not None and u.path == "/api/settings/model/staged":
@@ -1377,6 +1395,31 @@ def cmd_web(args):
                 c = _webui_flow.client
                 self._json({"ok": bool(c and getattr(c, "is_connected", False) and c.send_estop())}
                            if (c and getattr(c, "is_connected", False)) else {"ok": False, "error": "未连接"})
+            elif _webui_settings is not None and u == '/api/settings/candidate/import':
+                _settings_reply(self, lambda: _webui_settings.import_candidate(self.headers, self.rfile))
+            elif _webui_settings is not None and u == '/api/settings/candidate/classes':
+                cid = parse_qs(urlparse(self.path).query).get('id', [''])[0]
+                _settings_reply(self, lambda: _webui_settings.save_candidate_classes(cid, self._body()))
+            elif _webui_settings is not None and u == '/api/settings/candidate/approve':
+                _settings_reply(self, lambda: _webui_settings.approve(self._body()))
+            elif _webui_settings is not None and u == '/api/settings/dataset/preview':
+                def preview_dataset():
+                    body = self._body()
+                    return _webui_settings.preview_dataset(body.get('recording'), svc, body.get('id'))
+                _settings_reply(self, preview_dataset)
+            elif _webui_settings is not None and u == '/api/settings/dataset/save':
+                _settings_reply(self, lambda: _webui_settings.save_dataset(self._body()))
+            elif _webui_settings is not None and u == '/api/settings/candidate/validate':
+                def validate_candidate():
+                    body = self._body()
+                    return _webui_settings.validate(body.get('id'), body.get('force', False))
+                _settings_reply(self, validate_candidate)
+            elif _webui_settings is not None and u == '/api/settings/candidate/promote':
+                _settings_reply(self, lambda: _webui_settings.promote(self._body().get('id')))
+            elif _webui_settings is not None and u == '/api/settings/candidate/delete':
+                _settings_reply(self, lambda: _webui_settings.delete_candidate(self._body().get('id')))
+            elif _webui_settings is not None and u == '/api/settings/rollback':
+                _settings_reply(self, lambda: _webui_settings.rollback(self._body().get('backup_id')))
             elif _webui_settings is not None and u == "/api/settings/remote":
                 _settings_reply(self, lambda: _webui_settings.save_remote(self._body()))
             elif _webui_settings is not None and u == "/api/settings/remote/key":

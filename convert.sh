@@ -1,8 +1,8 @@
 #!/bin/bash
 # ============================================================================
 # 一键模型转换 (SSH 进 RDK X5 后在工程根目录执行)
-#   1. 把训练好的 .pt 覆盖到 vision/models/ (例: vision/models/best.pt)
-#   2. ./convert.sh
+#   ./convert.sh path/to/best.pt --candidate-only  只生成候选
+#   ./convert.sh --list-candidates                  查看候选
 # 其它:
 #   ./convert.sh --setup-remote 用户名@笔记本IP      一次性配置笔记本编译机 (Windows+WSL)
 #   ./convert.sh --force                            同一个 .pt 重新转换

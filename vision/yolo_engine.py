@@ -224,7 +224,26 @@ def resolve_model_path(explicit: Optional[str] = None) -> Optional[str]:
                 return p
             logger.error("指定的模型不存在: %s", p)
             return None
+    if os.path.exists(os.path.join(MODEL_DIR, '.staging', 'transaction.json')):
+        logger.error('模型事务尚未完成，请在设置页恢复备份')
+        return None
     bpu = is_bpu_available()
+    active_path = os.path.join(MODEL_DIR, 'ACTIVE.json')
+    if os.path.isfile(active_path):
+        try:
+            with open(active_path, encoding='utf-8') as f:
+                active = json.load(f)
+            key = 'bin' if bpu else 'onnx'
+            name = active[key]
+            if name != os.path.basename(name) or not name.endswith('.' + key):
+                raise ValueError('无效现役模型文件名')
+            path = os.path.join(MODEL_DIR, name)
+            if os.path.isfile(path):
+                return path
+            raise FileNotFoundError(name)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.error('读取现役模型失败: %s', exc)
+            return None
     derived = []
     for ext in ((".bin",) if bpu else ()) + (".onnx",):
         for f in glob.glob(os.path.join(MODEL_DIR, "*" + ext)):

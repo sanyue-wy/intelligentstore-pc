@@ -2,6 +2,17 @@
 
 2027 工创「智能+」赛道 **智能分拣** 赛项。装置把托盘里的货物识别、分类，用机械臂放进 6 个储物盒，高亮屏逐件显示序号、货物名称、图片、分拣成功总数量。本工程是 RDK X5 上的上位机：视觉（YOLOv8 + BPU）、坐标标定、比赛流程、下位机通讯、信息处理中心、监控、部署和工具链。
 
+## 当前维护文档（2026-12-06）
+
+- [技术文档](技术文档.md)：当前架构、新增候选工作流、配置归属、事务与证据边界。
+- [调参文档](调参文档.md)：现场参数现值、调参顺序、模型/回归验收与安全限制。
+- [工程整理记录](工程整理记录.md)：历史文档、重复安装代码及旧配置副本的可恢复归档清单。
+- [快速使用](QUICKSTART.md)：日常入口；各模块 INTERFACE.md 保留协议细节。
+
+当前落盘为 8 类纯形状 `model.bin`，激活 id `6cdfa879`（2026-12-06 14:05:52+08:00）。落盘版本不证明既有进程已重载；历史候选报告 `regression=no_dataset` 不满足新增严格回归验收。视觉静态 debug 门禁为 6 通过/5 提醒，仍需完成锁成像、参考点确认、真实物高及限位。
+
+旧交接资料已移入工程外维护归档，不再作为当前操作入口。原调参 PDF 保留作历史静态材料，新增功能以以上 Markdown 与当前代码为准。
+
 ## 1. 赛规 ↔ 工程
 
 | 赛规（现场初赛） | 本工程 |
@@ -77,6 +88,8 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
   python3 UI/run_competition.py
 ```
 
+本次仅重跑 `tools.test_convert_model` 与 `tools.test_model_dataset`：48 项、1 项失败（mean_iou 浮点严格相等断言）。上面的完整模块列表不是本次全部通过的声明；无硬件全流程也未运行。
+
 ## 5. 已知遗留
 
 - 通讯 32 字节帧没有 CRC；重发换新 SEQ，下位机按 SEQ 去重失效，ACK 丢失时命令可能执行两次（比赛路径用绝对槽位 `GOTO_SLOT` 与任务闭环，影响有限）。ACK 用 `ack>s && ack-s<500` 模糊匹配。
@@ -87,7 +100,7 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 
 ## 6. 需要真机确认
 
-- 宿主 `hbm_runtime` / `hobot_dnn` 挂进容器后能导入，`.bin` 推理结果与 ONNX 一致（`./convert.sh` 会自动比对）。
+- 宿主 `hbm_runtime` / `hobot_dnn` 挂载与实板推理；新流程须显式验证候选，不能把转换成功当成生产已切换或板端一致性验收。
 - Windows OpenSSH → WSL `hb_mapper` 编译链路。
 - 海康相机、灯光、白色托盘检测（外围黑边）、GPIO/USB 启动键、物理大屏、机械臂完整闭环。
 - 托盘参考点和点哪去哪误差。
@@ -102,10 +115,10 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 
 ## 7. 待人工确认
 
-- 板上 `vision/models/` 当前是否为 `best_1121.pt` 的中间态（无新 `.bin`、`classes.json` 仍为旧 23 类），仓库内无法验证。
+- 当前落盘模型及类别已核对为 8 类；仍需核对运行中进程是否已加载这一版本，以及新增带标注回归门禁是否完成验收，见技术文档。
 - 相机当前是否离线（`/dev/video0` 打不开），以及现场相机型号。
 - 现场标定是否仍处于「未闭环」：成像未锁、参考点未盖章、限位未填、`proj_h_mm` 未定。
-- 远程编译机 `19149@192.168.52.163` 是否在线（DHCP，换网络后需改 `tools/convert_config.json`）；`wsl_distro` 是否仍为 `Ubuntu-22.04`。
+- 配置中的受控远程编译机是否在线；换网络后核对 `tools/convert_config.json`。当前 `wsl_distro=Ubuntu-24.04`，不能照搬历史 Ubuntu-22.04 指引。
 - 物理大屏 `x5_bigscreen.service`、`x5_remote.service` 是否按预期在运行。
 - 「一键重启约 10 秒回到待机」「`PREFETCH_STAGE` 每件省 0.3~0.5s」来自代码注释，未实测。
 

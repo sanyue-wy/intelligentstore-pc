@@ -390,7 +390,8 @@ class TestNoDeployTouchesNothing(unittest.TestCase):
     def test_accepted_decision_but_dry_run_is_still_noop(self):
         """即使判定通过, --dry-run 也只读不写。"""
         cfg = cm.load_gate_cfg(path="/nonexistent/a7.json")
-        d = cm.decide(cfg, {"force": False, "has_bin": True, "onnx_ok": True, "cosine": 0.995})
+        d = cm.decide(cfg, {"force": False, "has_bin": True, "onnx_ok": True,
+                            "cosine": 0.995, "bpu_load_ok": True, "consistency": 0.995})
         self.assertTrue(d.deploy)
         r = cm.apply_decision(d, self.paths, {"names": ["红色"]}, dry_run=True)
         self.assertFalse(r["applied"])
@@ -399,7 +400,8 @@ class TestNoDeployTouchesNothing(unittest.TestCase):
     def test_force_deploys_and_archives_old(self):
         """对照: --force 时才会真的动文件 (证明"不动"不是因为功能坏了)。"""
         cfg = cm.load_gate_cfg(path="/nonexistent/a7.json")
-        d = cm.decide(cfg, {"force": True, "has_bin": True, "onnx_ok": True, "cosine": 0.10})
+        d = cm.decide(cfg, {"force": True, "has_bin": True, "onnx_ok": True,
+                            "cosine": 0.10, "bpu_load_ok": True, "consistency": 0.10})
         self.assertTrue(d.deploy)
         r = cm.apply_decision(d, self.paths, {"names": ["红色", "黄色"]})
         self.assertTrue(r["applied"])
@@ -494,10 +496,15 @@ class TestPureShapeSync(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="shape8_sync_")
         self.classes = os.path.join(self.tmp, "classes.json")
         self.yaml = os.path.join(self.tmp, "data.yaml")
-        with open(self.REAL_CLASSES, "r", encoding="utf-8") as f:
-            real = json.load(f)
+        legacy_classes = [
+            {"id": i, "name": "红色镂空立方体" if i == 0 else f"旧类别{i}",
+             "height_mm": 30, "color": "red"}
+            for i in range(23)
+        ]
+        fixture = {"classes": legacy_classes,
+                   "color_names": {"orange": "橙色", "red": ""}}
         with open(self.classes, "w", encoding="utf-8") as f:
-            json.dump(real, f, ensure_ascii=False, indent=2)
+            json.dump(fixture, f, ensure_ascii=False, indent=2)
         with open(self.yaml, "w", encoding="utf-8") as f:
             f.write("# test\npath: ./dataset\nnames:\n  0: old\n")
         cm.CLASSES_JSON, cm.DATA_YAML = self.classes, self.yaml

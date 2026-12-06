@@ -8,16 +8,36 @@ cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
 
 ## 常用操作
 
-### 1. 换模型，一条命令转换
+### 1. 更换模型的六步流程
+
+1. **导入**：在 `/settings` 上传受信任的训练 `.pt`。已有外部编译产物时，可直接上传 ZIP，根目录放 `model.bin`、`model.onnx`、`meta.json` 和可选 `report.json`。`meta.json` 必须包含有序 `names` 与 `[H,W]` 格式的 `imgsz`，导入需要 ONNX 校验依赖。
+2. **转换**：选择暂存文件，点「开始转换」。完整转换输出 `.bin` 和 ONNX，候选放在 `tools/build/candidates/<sha8>/`。ZIP 导入后直接进入类别审批。
+3. **类别审批**：核对类别顺序、形状键、高度、薄壁标记，以及新模型缺失的现役类别。保存修改，勾选核对差异后点击「批准」。
+4. **板端验证**：在有 BPU 运行库的 RDK X5 上执行。优先用回归集，再尝试难例集或扫描记录。可用待上线候选预览，逐框确认并将图像和标签加入数据集。页面显示一致率、100 帧平均/P95、FPS、峰值 RSS 和回归正确率。
+5. **上线**：检查确认框中的文件清单。上线会备份并成对替换模型与类别文件。手动执行 `./is.sh restart` 或点执行页「一键重启」。
+6. **观察 / 回滚**：在视觉页试扫。发现异常时选对应备份回滚，再次重启服务。回滚前也会备份当前版本。
+
+命令行等价操作（`ID` 和 `BACKUP_ID` 替换为实际值）：
 
 ```bash
-scp runs/detect/train/weights/best.pt root@<X5_IP>:"/root/Desktop/1/pc_test_stm - 2/pc_test_stm/vision/models/"
-ssh root@<X5_IP>
-cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
-./convert.sh
+./convert.sh tools/build/incoming/best.pt --candidate-only --calib tools/calib_images
+./convert.sh --import-candidate /path/to/candidate.zip
+./convert.sh --list-candidates
+./convert.sh --review-classes ID
+# 如需修改，复制 classes.proposed.json 到单独文件，编辑 classes，再提交
+./convert.sh --save-classes ID --classes-file reviewed.json
+./convert.sh --approve ID --confirm-diff
+./convert.sh --validate ID
+./convert.sh --promote ID
+./is.sh restart
+./convert.sh --list-backups
+./convert.sh --rollback BACKUP_ID
+./is.sh restart
 ```
 
-依次：导出 6 头 ONNX → 与 `.pt` 逐框对拍 → 同步类别 → 生成校准数据 → 远程编译 `.bin` → 板上与 ONNX 对比 → 门禁通过才写 `vision/models/`、旧模型进 `models/old/`。最后在执行页点「一键重启」生效。
+如果上线或回滚中断，导致调试台启动时提示模型事务尚未完成，在命令行用 `./convert.sh --list-backups` 查看备份列表。按 `vision/models/.staging/transaction.json` 中的 `backup_id` 执行 `./convert.sh --rollback BACKUP_ID`，恢复后再重启。
+
+比赛锁文件存在时，设置页写操作返回 409。转换命令默认生成候选，旧 `--deploy` 已停用。`require_board_validation=false` 只恢复只读门禁计算的旧判定，正式上线始终检查审批和板端实测。只有 ONNX 的候选可检查结构与类别，完整转换或导入 `.bin` 后才能完成板端验证。
 
 ### 2. 先看门禁，不编译不动文件
 
@@ -27,7 +47,7 @@ cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
 ./convert.sh --onnx-only
 ```
 
-`--dry-run` 只读打印选图、每类覆盖、阈值和判定。`--onnx-only` 只出 ONNX，类别照常同步。
+`--dry-run` 只读打印选图、覆盖和阈值。`--onnx-only` 输出只含 ONNX 的候选。
 
 ### 3. 配置笔记本编译机（一次性）
 
@@ -59,21 +79,9 @@ python3 tools/vision_tool.py capture --count 60 --out tools/calib_images
 
 每换一轮货物摆放/数量/角度再采一次，覆盖托盘各区域和现场灯光。最多取 200 张，下限 20 张。
 
-### 5. 门禁不过时的三条出路
+### 5. 门禁未通过时
 
-```bash
-# A. 强制部署 BPU（确认证据充分；.bin 装不上仍会拦）
-./convert.sh --force
-
-# B. 只部署 ONNX，先走 CPU
-./convert.sh --onnx-only
-
-# C. 回退旧模型：把新 .pt 移出 vision/models，重启后回到旧 .bin
-mkdir -p tools/build/stash
-mv vision/models/<新模型>.pt tools/build/stash/
-```
-
-三条都先看 `./convert.sh --dry-run` 的判定输出。
+先结合候选报告检查验证图、编译日志和校准集。需要复测时可删除未上线的旧候选，再用同一 `.pt` 重新转换。`--force` 可跳过转换余弦阈值，或用于 `--validate ID --force` 跳过一致率阈值。类别审批、BPU 加载和有效实测始终是上线前提。
 
 ### 6. 视觉自检 / 采集 / 测速 / 回归
 

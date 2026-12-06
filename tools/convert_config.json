@@ -29,5 +29,10 @@
  "cosine_min": 0.99,
  "consistency_min": 0.85,
  "hard_cases_dir": "dataset/hard_cases",
- "regression_dir": "dataset/regression"
+ "regression_dir": "dataset/regression",
+ "require_board_validation": true,
+ "regression_min_images": 20,
+ "regression_precision_min": 0.90,
+ "regression_recall_min": 0.90,
+ "regression_iou_min": 0.50
 }

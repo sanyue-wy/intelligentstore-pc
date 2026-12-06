@@ -13,219 +13,99 @@
   },
   "classes": [
     {
+      "shape_cn": "tetrahedron",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "四面体",
       "id": 0,
-      "name": "红色镂空立方体",
-      "shape_cn": "hollow_cube",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
+      "name": "tetrahedron"
     },
     {
+      "shape_cn": "hollow_cube",
+      "height_mm": 30,
+      "thin_wall": true,
+      "shape_display_cn": "镂空立方体",
       "id": 1,
-      "name": "黄色三棱柱",
-      "shape_cn": "tri_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "yellow"
+      "name": "hollow_cube"
     },
     {
+      "shape_cn": "cylinder",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "圆柱",
       "id": 2,
-      "name": "灰色半球",
-      "shape_cn": "hemisphere",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "gray"
+      "name": "cylinder"
     },
     {
+      "shape_cn": "regular_hexagonal_prism",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "正六棱柱",
       "id": 3,
-      "name": "蓝色圆锥",
-      "shape_cn": "cone",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "blue"
+      "name": "regular_hexagonal_prism"
     },
     {
+      "shape_cn": "tri_prism",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "三棱柱",
       "id": 4,
-      "name": "蓝色五棱柱",
-      "shape_cn": "penta_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "blue"
+      "name": "triangular_prism"
     },
     {
+      "shape_cn": "triangular_pyramid",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "三棱锥",
       "id": 5,
-      "name": "黄色圆锥",
-      "shape_cn": "cone",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "yellow"
+      "name": "triangular_pyramid"
     },
     {
+      "shape_cn": "hemisphere",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "半球",
       "id": 6,
-      "name": "黄色半球",
-      "shape_cn": "hemisphere",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "yellow"
+      "name": "hemisphere"
     },
     {
-      "id": 7,
-      "name": "黄色四面体",
-      "shape_cn": "tetrahedron",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "yellow"
-    },
-    {
-      "id": 8,
-      "name": "白色圆柱",
-      "shape_cn": "cylinder",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "white"
-    },
-    {
-      "id": 9,
-      "name": "红色半球",
-      "shape_cn": "hemisphere",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
-    },
-    {
-      "id": 10,
-      "name": "红色四面体",
-      "shape_cn": "tetrahedron",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
-    },
-    {
-      "id": 11,
-      "name": "红色五棱柱",
-      "shape_cn": "penta_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
-    },
-    {
-      "id": 12,
-      "name": "白色五棱柱",
-      "shape_cn": "penta_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "white"
-    },
-    {
-      "id": 13,
-      "name": "白色圆锥",
       "shape_cn": "cone",
-      "color": null,
       "height_mm": 30,
-      "model_color": "white"
-    },
-    {
-      "id": 14,
-      "name": "红色圆柱",
-      "shape_cn": "cylinder",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
-    },
-    {
-      "id": 15,
-      "name": "白色三棱柱",
-      "shape_cn": "tri_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "white"
-    },
-    {
-      "id": 16,
-      "name": "灰色圆柱",
-      "shape_cn": "cylinder",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "gray"
-    },
-    {
-      "id": 17,
-      "name": "蓝色半球",
-      "shape_cn": "hemisphere",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "blue"
-    },
-    {
-      "id": 18,
-      "name": "蓝色四面体",
-      "shape_cn": "tetrahedron",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "blue"
-    },
-    {
-      "id": 19,
-      "name": "红色三棱柱",
-      "shape_cn": "tri_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "red"
-    },
-    {
-      "id": 20,
-      "name": "白色镂空立方体",
-      "shape_cn": "hollow_cube",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "white"
-    },
-    {
-      "id": 21,
-      "name": "灰色三棱柱",
-      "shape_cn": "tri_prism",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "gray"
-    },
-    {
-      "id": 22,
-      "name": "白色四面体",
-      "shape_cn": "tetrahedron",
-      "color": null,
-      "height_mm": 30,
-      "model_color": "white"
+      "thin_wall": false,
+      "shape_display_cn": "圆锥",
+      "id": 7,
+      "name": "cone"
     }
   ],
   "hsv": {
     "black_v_max": 60,
-    "white_s_max": 44,
+    "white_s_max": 106,
     "white_v_min": 80,
     "hue_bins": [
       [
         "red",
         0,
-        56
+        61
       ],
       [
         "blue",
-        57,
-        146
+        62,
+        151
       ],
       [
         "red",
-        147,
+        152,
         179
       ]
     ],
-    "_标定": "本次 4 点; 更新: red; 沿用: blue",
+    "_标定": "本次 4 点; 更新: white; 色相区间保持不变",
     "imaging_fp": "7e4c55b2833c",
     "_centers": {
-      "blue": 113,
-      "red": 0
+      "red": 1,
+      "blue": 122
     },
     "_updated": [
-      "red"
+      "white"
     ]
   }
 }

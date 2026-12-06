@@ -213,34 +213,36 @@ poll(refresh,900);
 
 
 # ------------------------------------------------------------------ 设置 / 模型导入
+from .model_wizard import BODY as _WIZARD_BODY, JS as _WIZARD_JS
+
 _SETTINGS_BODY = """
 <div class="card"><h3>远程编译机 <span class="sub">卡片 A · tools/convert_config.json</span></h3>
   <div id="envwarn" class="badge bad" style="display:none;margin-bottom:8px"></div>
   <div class="grid2">
     <div>
-      <div class="row"><label>编译机</label><input id="remote" placeholder="用户名@IP" style="width:220px"></div>
-      <div class="row"><label>类型</label><select id="remote_type">
+      <div class="row"><label>编译机</label><input data-settings-write id="remote" placeholder="用户名@IP" style="width:220px"></div>
+      <div class="row"><label>类型</label><select data-settings-write id="remote_type">
         <option value="windows">windows (Windows OpenSSH + WSL)</option>
         <option value="linux">linux (Linux / WSL 内 sshd)</option></select></div>
-      <div class="row"><label>WSL 发行版</label><input id="wsl_distro" placeholder="Ubuntu-22.04" style="width:180px"></div>
-      <div class="row"><label>SSH 端口</label><input id="ssh_port" value="22" style="width:90px"></div>
-      <div class="row"><label>远程目录</label><input id="remote_dir" value="~/rdk_convert" style="width:200px"></div>
-      <div class="row"><label>初始化命令</label><input id="remote_init" placeholder="可空, 例 conda activate" style="width:260px"></div>
+      <div class="row"><label>WSL 发行版</label><input data-settings-write id="wsl_distro" placeholder="Ubuntu-22.04" style="width:180px"></div>
+      <div class="row"><label>SSH 端口</label><input data-settings-write id="ssh_port" value="22" style="width:90px"></div>
+      <div class="row"><label>远程目录</label><input data-settings-write id="remote_dir" value="~/rdk_convert" style="width:200px"></div>
+      <div class="row"><label>初始化命令</label><input data-settings-write id="remote_init" placeholder="可空, 例 conda activate" style="width:260px"></div>
     </div>
     <div>
-      <div class="row"><label>余弦下限</label><input id="cosine_min" style="width:90px"></div>
-      <div class="row"><label>一致率下限</label><input id="consistency_min" style="width:90px"></div>
-      <div class="row"><label>校准图下限</label><input id="calib_min_images" style="width:90px"></div>
-      <div class="row"><label>校准图上限</label><input id="calib_max_images" style="width:90px"></div>
+      <div class="row"><label>余弦下限</label><input data-settings-write id="cosine_min" style="width:90px"></div>
+      <div class="row"><label>一致率下限</label><input data-settings-write id="consistency_min" style="width:90px"></div>
+      <div class="row"><label>校准图下限</label><input data-settings-write id="calib_min_images" style="width:90px"></div>
+      <div class="row"><label>校准图上限</label><input data-settings-write id="calib_max_images" style="width:90px"></div>
       <div class="muted" style="margin-top:8px">门禁阈值与远程编译机在同一个配置文件里; 保存只覆盖表单里的键。</div>
     </div>
   </div>
   <div class="row" style="margin-top:10px">
-    <button class="btn primary" onclick="saveRemote()">保存</button>
-    <button class="btn" onclick="showKey()">板子公钥</button>
-    <button class="btn sm ghost" id="bcopykey" onclick="copyKey()" style="display:none">复制公钥</button>
-    <button class="btn" onclick="probe()">测试连接</button>
-    <button class="btn warn" id="binstall" onclick="install()" disabled>在编译机安装 hb_mapper</button>
+    <button data-settings-write class="btn primary" onclick="saveRemote()">保存</button>
+    <button data-settings-write class="btn" onclick="showKey()">板子公钥</button>
+    <button data-settings-write class="btn sm ghost" id="bcopykey" onclick="copyKey()" style="display:none">复制公钥</button>
+    <button data-settings-write class="btn" onclick="probe()">测试连接</button>
+    <button data-settings-write class="btn warn" id="binstall" onclick="install()" disabled>在编译机安装 hb_mapper</button>
     <span id="remotest" class="badge">--</span>
   </div>
   <pre id="keyout" class="log" style="display:none;white-space:pre-wrap"></pre>
@@ -249,8 +251,8 @@ _SETTINGS_BODY = """
 
 <div class="card" style="margin-top:12px"><h3>导入模型 <span class="sub">卡片 B · .pt 只进暂存区</span></h3>
   <div class="row">
-    <input type="file" id="ptfile" accept=".pt">
-    <button class="btn primary" id="bupload" onclick="upload()">上传</button>
+    <input data-settings-write type="file" id="ptfile" accept=".pt">
+    <button data-settings-write class="btn primary" id="bupload" onclick="upload()">上传</button>
     <progress id="uprog" value="0" max="100" style="width:220px;display:none"></progress>
     <span id="upinfo" class="muted"></span>
   </div>
@@ -258,30 +260,31 @@ _SETTINGS_BODY = """
     <button class="btn sm ghost" onclick="loadStaged()">刷新</button></div>
   <table id="staged"></table>
   <div class="row" style="margin-top:10px"><label>模式</label>
-    <select id="cmode" onchange="updateConvertBtn()">
+    <select data-settings-write id="cmode" onchange="updateConvertBtn()">
       <option value="full">完整 (ONNX + BPU .bin)</option>
       <option value="onnx">仅 ONNX</option></select>
-    <label>校准类型</label><select id="caltype">
+    <label>校准类型</label><select data-settings-write id="caltype">
       <option value="">默认</option><option value="default">default</option>
       <option value="max">max</option><option value="kl">kl</option><option value="mix">mix</option></select>
-    <label><input type="checkbox" id="perch"> per-channel</label>
-    <label><input type="checkbox" id="int16"> int16 (pip 工具链会静默忽略)</label>
+    <label><input data-settings-write type="checkbox" id="perch"> per-channel</label>
+    <label><input data-settings-write type="checkbox" id="int16"> int16 (pip 工具链会静默忽略)</label>
   </div>
-  <div class="row"><label>校准图目录</label><input id="calib" placeholder="可空, 必须在工程根内" style="width:240px">
-    <label>输出名</label><input id="cname" placeholder="可空" style="width:140px"></div>
-  <div class="row"><label><input type="checkbox" id="nosync"> 不同步 classes.json</label>
-    <label><input type="checkbox" id="dryrun"> dry-run (只判定)</label>
-    <label style="color:#f66"><input type="checkbox" id="force"> --force 强制部署</label></div>
+  <div class="row"><label>校准图目录</label><input data-settings-write id="calib" placeholder="可空, 必须在工程根内" style="width:240px">
+    <label>输出名</label><input data-settings-write id="cname" placeholder="可空" style="width:140px"></div>
+  <div class="row"><label><input data-settings-write type="checkbox" id="nosync"> 不同步 classes.json</label>
+    <label><input data-settings-write type="checkbox" id="dryrun"> dry-run (只判定)</label>
+    <label style="color:#f66"><input data-settings-write type="checkbox" id="force"> --force 跳过转换数值门禁</label></div>
   <div class="row"><button class="btn primary" id="bconvert" onclick="startConvert()">开始转换</button>
     <span id="convst" class="badge">--</span>
     <span class="muted" id="convhint"></span></div>
 </div>
 
+""" + _WIZARD_BODY + """
 <div class="card" style="margin-top:12px"><h3>任务进度与日志 <span class="sub">卡片 C</span></h3>
   <div class="row"><progress id="prog" value="0" max="100" style="width:320px"></progress>
     <span id="progtext" class="muted">空闲</span>
     <span id="elapsed" class="badge"></span>
-    <button class="btn danger sm" onclick="cancelJob()">取消</button></div>
+    <button data-settings-write class="btn danger sm" onclick="cancelJob()">取消</button></div>
   <pre id="joblog" class="log" style="height:260px;overflow:auto;white-space:pre-wrap"></pre>
   <div id="conclusion"></div>
 </div>
@@ -387,9 +390,10 @@ async function loadStaged(){
   $('staged').innerHTML='<tr><th>暂存 .pt</th><th>大小</th><th>上传时间</th><th></th></tr>'+
     (ts.map(f=>'<tr><td class="mono">'+esc(f.name)+'</td><td>'+fmtSize(f.size)+'</td><td>'+esc(f.mtime)+'</td>'+
       '<td><button class="btn sm" onclick="pickStaged(\\''+esc(f.name)+'\\')">选中</button> '+
-      '<button class="btn sm danger" onclick="delStaged(\\''+esc(f.name)+'\\')">删除</button></td></tr>').join('')||
+      '<button class="btn sm danger" data-settings-write onclick="delStaged(\\''+esc(f.name)+'\\')">删除</button></td></tr>').join('')||
      '<tr><td colspan=4 class="muted">(空, 先上传)</td></tr>');
   if(!ts.some(f=>f.name===selectedStaged)) selectedStaged='';
+  wizardControls();
 }
 function pickStaged(n){selectedStaged=n;$('convst').innerText='已选 '+n;$('convst').className='badge ok'}
 async function delStaged(n){
@@ -398,6 +402,7 @@ async function delStaged(n){
   toast(d.ok?'已删除':('删除失败: '+(d.error||'')),d.ok); loadStaged();
 }
 function updateConvertBtn(){
+  if(wz.readOnly||wz.busy){$('bconvert').disabled=true;$('convhint').textContent=wz.readOnly?'比赛锁存在，设置只读':'已有任务在运行';return}
   let full=$('cmode').value==='full';
   let ok=!full||(remoteReady&&probeOk);
   $('bconvert').disabled=!ok;
@@ -406,7 +411,7 @@ function updateConvertBtn(){
 async function startConvert(){
   if(!selectedStaged){toast('先上传并在暂存区选中一个 .pt',false);return}
   let force=$('force').checked;
-  if(force&&!confirm2('--force 会绕过余弦相似度 / 一致率门禁强制部署; .bin 装不上仍会拦截。确认?'))return;
+  if(force&&!confirm2('--force 会跳过余弦数值门禁。类别审批和板端验证仍必需。确认？'))return;
   let body={staged:selectedStaged,mode:$('cmode').value,cal_type:$('caltype').value,
     per_channel:$('perch').checked,int16:$('int16').checked,calib:$('calib').value.trim(),
     name:$('cname').value.trim(),no_sync_classes:$('nosync').checked,dry_run:$('dryrun').checked,force:force};
@@ -430,7 +435,9 @@ async function pollJob(){
   $('elapsed').innerText=(d.elapsed_s!=null)?(d.elapsed_s.toFixed(0)+'s'):'';
   let st=$('convst'); st.innerText=d.status||'';
   st.className='badge '+(d.status==='done'?'ok':(d.status==='running'?'':'bad'));
+  wz.busy=d.status==='running';
   if(d.status!=='running'&&d.conclusion) showConclusion(d.conclusion);
+  await loadWizard();
 }
 function preForce(){$('force').checked=true;toast('已勾选 --force, 确认后点「开始转换」',false)}
 function preOnnx(){$('cmode').value='onnx';updateConvertBtn();toast('已改为仅 ONNX, 点「开始转换」',true)}
@@ -443,8 +450,8 @@ function showConclusion(c){
     c.missing_meta.map(x=>esc(x.name)+' ('+esc((x.missing||[]).join('/'))+')').join('; ')+' (薄壁件还需要 thin_wall: true)</div>';
   if(c.restart_hint) h+='<div class="muted">'+esc(c.restart_hint)+'</div>';
   if(c.lines&&c.lines.length) h+='<pre class="log" style="white-space:pre-wrap">'+esc(c.lines.join('\\n'))+'</pre>';
-  if(c.kind==='gate_failed') h+='<div class="row"><button class="btn warn sm" onclick="preForce()">勾选 --force 重跑</button>'+
-    '<button class="btn sm" onclick="preOnnx()">改为仅 ONNX 重跑</button></div>';
+  if(c.kind==='gate_failed') h+='<div class="row"><button class="btn warn sm" data-settings-write onclick="preForce()">勾选 --force 重跑</button>'+
+    '<button class="btn sm" data-settings-write onclick="preOnnx()">改为仅 ONNX 重跑</button></div>';
   h+='</div>'; $('conclusion').innerHTML=h;
 }
 async function loadCurrent(){
@@ -455,7 +462,8 @@ async function loadCurrent(){
   let c=d.classes||{}; $('classes').innerText=(c.count!=null?c.count+' 类':'--')+
     ((c.missing_meta&&c.missing_meta.length)?('; 缺元数据: '+c.missing_meta.map(x=>x.name).join(', ')):'');
 }
-loadRemote(); loadStaged(); loadCurrent(); poll(pollJob,1500);
+""" + _WIZARD_JS + """
+loadRemote(); loadStaged(); loadCurrent(); loadWizard(); poll(pollJob,1500);
 """
 
 

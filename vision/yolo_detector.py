@@ -104,7 +104,16 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         self.cfg = config or load_vision_config()
         det_cfg, mdl = self.cfg.detect, self.cfg.model
         self.meta_path = meta_path or os.path.join(CUR_DIR, "classes.json")
-        self.meta = self._load_meta(self.meta_path)
+        from tools.model_candidates import production_lock, unfinished_transaction
+        with production_lock():
+            if unfinished_transaction():
+                raise RuntimeError('模型事务尚未完成，请先恢复对应备份')
+            self.meta = self._load_meta(self.meta_path)
+            self.engine: InferenceEngineBase = engine or YoloEngine(
+                model_path=mdl.get("path") or None, backend=mdl.get("backend") or None,
+                class_names=load_class_names(self.meta_path),
+                conf_thresh=float(mdl.get("conf", 0.4)), iou_thresh=float(mdl.get("iou", 0.5)),
+                max_det=int(mdl.get("max_det", 40)), class_conf=mdl.get("class_conf") or {})
         # 色名: 内置中文回退 + 现场非空自定义 (空串视为未配置, 不能让 label 丢颜色)。
         self.color_cn: Dict[str, str] = dict(DEFAULT_COLOR_CN)
         for k, v in (self.meta.get("color_names") or {}).items():
@@ -112,11 +121,6 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                 self.color_cn[str(k)] = str(v)
         self.shape_display_cn: Dict[str, str] = dict(SHAPE_DISPLAY_CN)
         self.hsv_cfg: dict = self.meta.get("hsv", {})
-        self.engine: InferenceEngineBase = engine or YoloEngine(
-            model_path=mdl.get("path") or None, backend=mdl.get("backend") or None,
-            class_names=load_class_names(self.meta_path),
-            conf_thresh=float(mdl.get("conf", 0.4)), iou_thresh=float(mdl.get("iou", 0.5)),
-            max_det=int(mdl.get("max_det", 40)), class_conf=mdl.get("class_conf") or {})
         # classes.json 的条目用 id 对应模型类别序号, 但上层一律按类名查 (d.name / engine.class_names),
         # 所以这里以「模型类名」为键: 条目里的 name 优先, 否则用模型第 id 个类名。
         # (旧实现直接拿 id 当键, 字符串查整数键永远查不到 -> 元数据全部失效)

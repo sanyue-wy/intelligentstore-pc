@@ -241,7 +241,29 @@ POST：
 
 上传约束：只接受 `.pt`；单文件上限 `1 GB`（`MAX_UPLOAD = 1024 ** 3`）；分块 `1 MB`；首块必须是 zip（`PK`）或 pickle（`0x80`）头；磁盘剩余不足 3 倍文件大小返回 `507`；失败清理 `.part`。落盘名 `<stem>_<YYYYmmdd_HHMMSS>[_n].pt`，只进 `tools/build/incoming/`。
 
+#### 模型更换向导
+
+所有路径以 `/api/settings` 开头，使用同一鉴权和 JSON 错误格式。比赛锁存在时 POST 返回 `409`。格式错误 `400`，状态前置条件不满足 `409`。
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/candidates` | — | 候选来源、类数、余弦、一致率、性能、阶段、`board_ready`、`read_only` 与现役文件清单 |
+| GET | `/candidate/classes?id=ID` | — | `classes, diff, revision, state` |
+| POST | `/candidate/classes?id=ID` | `{classes: [...]}` | 保存后清除原审批和验证，将候选退回待审批 |
+| POST | `/candidate/approve` | `{id, confirm_diff: true, revision?, approved_by?}` | 返回已批准的状态及差异 |
+| POST | `/candidate/validate` | `{id, force?}` | 启动后台实测任务，通过 `/convert/state` 轮询 |
+| POST | `/candidate/promote` | `{id}` | `backup_id, restart_hint` |
+| POST | `/candidate/delete` | `{id}` | `ok`，已上线的候选留作审计 |
+| POST | `/candidate/import` | `Content-Length` 与原始 ZIP 字节 | `id, stage`，重新检查 ONNX 结构，板端实测标为 `not_run` |
+| GET | `/backups` | — | `backups`，包括备份 ID、时间及 SHA256 清单 |
+| POST | `/rollback` | `{backup_id}` | 恢复模型与类别，返回当前版本备份 ID 和重启提示 |
+| GET | `/dataset` | — | 回归集、难例集图片与每类覆盖数，以及最近扫描记录 |
+| POST | `/dataset/preview` | `{recording?, id?}` | JPEG 预览、检测框、可选类别和 `capture_id`。`id` 指定候选 ONNX |
+| POST | `/dataset/save` | `{capture_id, kind, labels}` | 已保存的 JPEG 文件名，同时写 YOLO 标签与类别映射 |
+
 #### 转换任务
+
+设置页固定传 `--candidate-only`。通过门禁后返回候选与下一步审批提示。
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|

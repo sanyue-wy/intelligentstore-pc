@@ -21,8 +21,11 @@ import signal
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import urllib.parse
+
+from tools import model_candidates as candidates
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONVERT_CFG = os.path.join(ROOT, "tools", "convert_config.json")
@@ -63,12 +66,9 @@ class SettingsError(Exception):
 # ------------------------------------------------------------------ 小工具
 def _competition_running():
     try:
-        with open(COMPETITION_LOCK, encoding="utf-8") as f:
-            pid = int(f.read().strip())
-        os.kill(pid, 0)
+        return os.path.exists(COMPETITION_LOCK)
+    except OSError:
         return True
-    except Exception:
-        return False
 
 
 def _read_json(path, default):
@@ -189,6 +189,7 @@ def _as_float01(v, name):
 class SettingsDebug:
     def __init__(self, command=None, competition_check=None):
         self._lock = threading.RLock()
+        self._capture = None
         self._jobs = {}                 # job_id -> {"proc", "meta", "cancel"}
         self._command = command         # 测试可注入假脚本; None = tools/convert_model.py
         self._competition_check = competition_check or _competition_running
@@ -563,6 +564,129 @@ class SettingsDebug:
             if job_id in self._jobs:
                 self._jobs[job_id]["meta"] = meta
 
+    def candidates(self):
+        from tools.candidate_validation import board_ready
+        return {'ok': True, 'candidates': candidates.summaries(),
+                'read_only': self._competition_check(), 'board_ready': board_ready(),
+                'current_files': sorted(name for name, path in candidates._production(
+                    candidates.Path(candidates.MODELS), candidates.Path(candidates.CLASSES_JSON)).items()
+                    if path.exists())}
+
+    def candidate_classes(self, cid):
+        return {'ok': True, **candidates.details(cid)}
+
+    def save_candidate_classes(self, cid, body):
+        self._require_write()
+        return {'ok': True, **candidates.review(cid, body.get('classes'))}
+
+    def approve(self, body):
+        self._require_write()
+        if body.get('confirm_diff') is not True:
+            raise SettingsError(400, '请确认已核对类别差异')
+        reviewer = _as_str(body.get('approved_by', '本地操作员'), 'approved_by', allow_empty=False)
+        return {'ok': True, **candidates.review(body.get('id'), approve=True, reviewer=reviewer,
+                                               revision=body.get('revision'))}
+
+    def import_candidate(self, headers, stream):
+        self._require_write()
+        from tools.candidate_import import import_candidate, MAX_ZIP
+        try:
+            remaining = int(headers.get('Content-Length', ''))
+        except ValueError as exc:
+            raise SettingsError(400, '缺少有效的 Content-Length') from exc
+        if not 0 < remaining <= MAX_ZIP:
+            raise SettingsError(400, 'ZIP 大小超出限制')
+        with tempfile.TemporaryFile() as archive:
+            while remaining:
+                self._require_write()
+                block = stream.read(min(CHUNK, remaining))
+                if not block:
+                    raise SettingsError(400, 'ZIP 上传不完整')
+                archive.write(block)
+                remaining -= len(block)
+            archive.seek(0)
+            path = import_candidate(archive)
+        state = candidates.read(path / 'state.json')
+        return {'ok': True, 'id': path.name, 'stage': state['stage']}
+
+    def dataset(self):
+        from tools import model_dataset as ds
+        return {'ok': True, **ds.stats(), 'recordings': [p.name for p in ds.recordings()]}
+
+    def preview_dataset(self, recording, svc, cid=None):
+        self._require_write()
+        from tools import model_dataset as ds
+        import cv2
+        if recording:
+            path = next((p for p in ds.recordings() if p.name == recording), None)
+            if path is None:
+                raise SettingsError(404, '记录已不存在，请刷新列表')
+            frame = cv2.imread(str(path))
+        else:
+            frame = svc.get_latest_raw_frame()
+            if frame is None:
+                frames = svc.get_fresh_frames(1, 2.0)
+                frame = frames[0] if frames else None
+        if cid:
+            from vision.yolo_engine import YoloEngine
+            with candidates.mutation():
+                path = candidates.candidate(cid)
+                names = candidates.read(path / 'meta.json')['names']
+                engine = YoloEngine(model_path=str(path / 'model.onnx'), class_names=names, backend='onnx')
+                jpg, preview = ds.preview(frame, engine)
+        else:
+            with svc._detect_lock:
+                self._require_write()
+                jpg, preview = ds.preview(frame, getattr(svc.detector, 'engine', None))
+        with self._lock:
+            token = os.urandom(16).hex()
+            self._capture = (token, jpg, preview['names'], preview['targets'])
+        return {'ok': True, 'capture_id': token, **preview}
+
+    def save_dataset(self, body):
+        self._require_write()
+        from tools import model_dataset as ds
+        with self._lock:
+            if self._capture is None or body.get('capture_id') != self._capture[0]:
+                raise SettingsError(409, '预览已更新，请重新取帧')
+            _, jpg, names, targets = self._capture
+            name = ds.save(body.get('kind'), jpg, names, targets, body.get('labels'))
+        return {'ok': True, 'file': name}
+
+    def validate(self, cid, force=False):
+        self._require_write()
+        from tools.candidate_validation import board_ready
+        if type(force) is not bool:
+            raise SettingsError(400, 'force 必须为布尔值')
+        path = candidates.candidate(cid)
+        state = candidates.read(path / 'state.json')
+        if state['stage'] not in ('approved', 'validated'):
+            raise SettingsError(409, '请先完成类别审批')
+        if not (path / 'model.bin').is_file():
+            raise SettingsError(409, '缺少 .bin，请完整转换或导入候选包')
+        if not board_ready():
+            raise SettingsError(409, '需在 RDK X5 上运行')
+        cmd = [sys.executable, '-u', self._cmd(), '--validate', cid]
+        if force:
+            cmd.append('--force')
+        return self._start_job('validate', cmd)
+
+    def promote(self, cid):
+        self._require_write()
+        return {'ok': True, **candidates.promote_candidate(candidates.candidate(cid))}
+
+    def rollback(self, bid):
+        self._require_write()
+        return {'ok': True, **candidates.rollback(bid)}
+
+    def backups(self):
+        return {'ok': True, 'backups': candidates.backups()}
+
+    def delete_candidate(self, cid):
+        self._require_write()
+        candidates.delete(cid)
+        return {'ok': True}
+
     def start_convert(self, body):
         self._require_write()
         if not isinstance(body, dict):
@@ -607,7 +731,7 @@ class SettingsDebug:
         if name and (name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", name)):
             raise SettingsError(400, "name 只能以字母/数字/下划线开头, 且只含字母数字 . _ -")
 
-        argv = [sys.executable, "-u", self._cmd(), pt]
+        argv = [sys.executable, "-u", self._cmd(), pt, "--candidate-only"]
         if mode == "onnx":
             argv.append("--onnx-only")
         if cal_type:
@@ -724,6 +848,9 @@ class SettingsDebug:
         lines = (log_text or "").splitlines()
         if status == "cancelled":
             return {"kind": "cancelled", "summary": "任务已取消"}
+        if meta.get('kind') == 'validate':
+            return {'kind': status, 'summary': '板端验证通过，下一步：上线' if status == 'done'
+                    else '板端验证未通过', 'lines': lines[-20:]}
         if status == "gate_failed":
             picked = [l for l in lines if ("不通过" in l or "余弦" in l or "一致率" in l or "门禁" in l)]
             return {"kind": "gate_failed",
@@ -732,6 +859,10 @@ class SettingsDebug:
         if status == "failed":
             return {"kind": "failed", "summary": "转换失败 (退出码 %s)" % meta.get("exit_code"),
                     "lines": lines[-40:]}
+        generated = [line for line in lines if '候选已生成' in line]
+        if generated:
+            clean = ANSI_RE.sub('', generated[-1]).strip()
+            return {'kind': 'done', 'summary': clean}
         deployed, archived = [], []
         for line in lines:
             m = re.match(r"^\s*->\s+(.+?)\s*$", line)
