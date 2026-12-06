@@ -64,6 +64,8 @@ class VisionService(VisionServiceBase):
         self.cfg = config or load_vision_config()
         self.calibrator = CoordinateCalibrator()
         self.detector = self._make_detector(detector_factory)
+        if hasattr(self.detector, "set_tray_test"):
+            self.detector.set_tray_test(self._test_tray_point, self._tray_test_unavailable)
         self.continuous_detect = continuous_detect
 
         self._cam_cfg: Dict[str, Any] = dict(self.cfg.camera)
@@ -110,6 +112,31 @@ class VisionService(VisionServiceBase):
         except TypeError:
             logger.warning("该识别器工厂不接受 meta_path, IS_VISION_CLASSES 仅用于门禁判据: %s", meta)
             return factory(self.calibrator)
+
+    def _tray_test_unavailable(self):
+        cal = self.calibrator
+        with cal._lock:
+            if not cal.tray_mode or cal.tray_H is None:
+                return "tray_not_located"
+            if cal.tray_pose is None:
+                return "tray_pose_unavailable"
+        return ""
+
+    def _test_tray_point(self, u, v, height_mm):
+        cal = self.calibrator
+        # 同一标定快照内检查位姿与反投影, 不使用径向回退冒充三维位姿。
+        with cal._lock:
+            reason = self._tray_test_unavailable()
+            if reason:
+                raise ValueError(reason)
+            camera_h = float(cal.tray_pose["height_mm"])
+            if not np.isfinite(height_mm) or height_mm < 0 or height_mm >= camera_h:
+                raise ValueError("height_not_below_camera")
+            x, y = cal.pixel_to_tray(u, v, height_mm)
+            w, h = float(cal.tray_cfg["inner_w_mm"]), float(cal.tray_cfg["inner_h_mm"])
+            margin = self.detector.keep_margin_mm
+            return {"inside": -margin <= x <= w + margin and -margin <= y <= h + margin,
+                    "x_mm": x, "y_mm": y}
 
     # ================================================================== 状态
     @property
@@ -237,17 +264,30 @@ class VisionService(VisionServiceBase):
     def detect_now(self, frame: np.ndarray) -> List[VisionTarget]:
         try:
             with self._detect_lock:
-                return self.detector.detect(frame)
+                self._update_tray([frame], force=False)
+                targets = self.detector.detect(frame)
+                self._guard_backend_targets(targets)
+                return targets
         except Exception:
             logger.exception("detect_now 异常")
             return []
+
+    def _guard_backend_targets(self, targets):
+        """HSV 等只返回质心的后端无法证明检测框在托盘内。"""
+        if self.cfg.detect.get("roi_test") != "conservative":
+            return
+        for target in targets:
+            if (target.diagnostics or {}).get("roi_test", {}).get("mode") != "conservative":
+                target.auto_pick_allowed = False
+                target.auto_pick_reason = "tray_membership_unverified_backend"
 
     # ================================================================== 比赛识别
     def scan(self, n_frames: Optional[int] = None, skip_frames: Optional[int] = None
              ) -> Tuple[List[VisionTarget], Optional[np.ndarray]]:
         """
         取 n 帧新图做多帧融合识别。永不抛异常; 相机无图时返回 ([], None)。
-        结果同时发布到 TOPIC_VISION_TARGET (List[VisionTarget]) 并更新预览缓存。
+        返回/预览包含 auto_pick_allowed=False 的待确认候选；调用方不得自动抓取它们。
+        只有可动作且通过限位检查的目标发布到 TOPIC_VISION_TARGET。
         """
         sc = self.cfg.scan
         n = int(n_frames or sc.get("frames", 5))
@@ -274,6 +314,7 @@ class VisionService(VisionServiceBase):
                 else:
                     ref = frames[-1]
                     targets = det.detect(ref)
+                self._guard_backend_targets(targets)
                 det_rejects = list(getattr(det, "det_rejects", []) or [])
                 n_conf = self._arbitrate_colors(targets)     # A1: 颜色冲突仲裁 (先于绘制, 画面才能标出)
                 ann = det.annotate(ref, targets) if ref is not None else None
@@ -286,14 +327,19 @@ class VisionService(VisionServiceBase):
         for i, t in enumerate(targets):
             t.target_id = i + 1
         # ---- A2: 发送前越界拦截 —— 越界目标不进返回/发布/记录, 只在日志与 last_scan_rejects 留证
-        kept, rejects = self._filter_limits(targets)
+        # 待确认候选仅供显示/复盘，不以不可靠的毫米坐标做动作过滤，更不发布到动作消息。
+        pending = [t for t in targets if not getattr(t, "auto_pick_allowed", True)]
+        actionable = [t for t in targets if getattr(t, "auto_pick_allowed", True)]
+        kept, rejects = self._filter_limits(actionable)
+        visible = kept + pending
         if ann is not None and rejects:
             self._mark_rejects(ann, rejects)
         with self._lock:
-            self._latest_targets = list(kept)
+            self._latest_targets = list(visible)
             self._latest_annotated = ann
         self.last_scan_det_rejects = det_rejects
-        self.last_scan = {"ok": True, "frames": len(frames), "targets": len(kept),
+        self.last_scan = {"ok": True, "frames": len(frames), "targets": len(visible),
+                          "actionable_targets": len(kept), "pending_targets": len(pending),
                           "limit_rejected": len(rejects),
                           "grab_ms": round((t1 - t0) * 1e3, 1), "detect_ms": round((t2 - t1) * 1e3, 1),
                           "rejected": dict(getattr(self.detector, "rejected", {}) or {}),
@@ -307,8 +353,8 @@ class VisionService(VisionServiceBase):
             self.bus.publish(TOPIC_VISION_TARGET, list(kept), sender="vision")
         except Exception:
             pass
-        self._enqueue_record(ref, ann, kept)
-        return kept, ref
+        self._enqueue_record(ref, ann, visible)
+        return visible, ref
 
     # ================================================================== A2 发送前越界拦截
     def _filter_limits(self, targets: List[VisionTarget]):
@@ -549,6 +595,15 @@ class VisionService(VisionServiceBase):
                     "四角与参考点可能对不上。建议: 调试台 → 畸变页 →「一键校正」"
                     "(打印 tools/calib_board_A4.pdf 平铺在托盘上拍一张; 没有打印机可用托盘页的直边估计)")
         rep["roi"] = bool(getattr(self.detector, "roi", None) is not None)
+        if hasattr(self.detector, "roi_test_status"):
+            rep["roi_test"] = self.detector.roi_test_status()
+            mode = rep["roi_test"]["mode"]
+            reason = rep["roi_test"]["fallback_reason"]
+            if reason:
+                message = "托盘内框不可用，检测结果仅供确认" if mode == "conservative" else "高度补偿 ROI 回退像素中心"
+                rep["problems"].append(f"{message}: {reason}")
+            if mode == "tray_mm":
+                rep["hints"].append("框中心/高度平面反投影是近似落点; 实测 height_mm 并回放贴壁难例后再启用现场运行")
         # ---- A2: 限位未配置提示 (WARN 级: 只进 problems 列表, 不改任何退出码) ----
         for note in cal.limit_notes():
             if note not in rep["problems"]:
@@ -609,6 +664,7 @@ class VisionService(VisionServiceBase):
                         self._update_tray([frame], force=False)
                         det = self.detector
                         targets = det.detect_fast(frame) if hasattr(det, "detect_fast") else det.detect(frame)
+                        self._guard_backend_targets(targets)
                         ann = det.annotate(frame, targets)
                     except Exception:
                         logger.exception("预览识别异常")
@@ -618,9 +674,10 @@ class VisionService(VisionServiceBase):
                     with self._lock:
                         self._latest_targets, self._latest_annotated = targets, ann
                     n_win += 1
-                    if targets:
+                    actionable = [t for t in targets if getattr(t, "auto_pick_allowed", True)]
+                    if actionable:
                         try:
-                            self.bus.publish(TOPIC_VISION_TARGET, targets[0], sender="vision")
+                            self.bus.publish(TOPIC_VISION_TARGET, actionable[0], sender="vision")
                         except Exception:
                             pass
             if now - t_win >= 1.0:
@@ -633,6 +690,9 @@ class VisionService(VisionServiceBase):
     def _update_tray(self, frames, force: bool = True):
         """托盘模式: 用新帧刷新托盘定位; 未手动设 ROI 时把托盘内框设为 ROI。调用方持有 _detect_lock。"""
         cal = self.calibrator
+        set_live_roi = getattr(self.detector, "set_live_tray_roi", None)
+        if set_live_roi is not None:
+            set_live_roi([])
         if not getattr(cal, "tray_mode", False):
             # 托盘模式关闭 (或标定被重置成无托盘): 清掉旧推理掩膜, 让 detector 回退 self.roi
             if getattr(self.detector, "_infer_mask_poly", None) is not None \
@@ -651,6 +711,11 @@ class VisionService(VisionServiceBase):
                 # 只保留最新一条 (文字带位移数值, 追加到 warnings 会去重失效、自检永远不过)
                 self._tray_event = (time.time(), ev)
                 logger.warning("视觉: %s", ev)
+            if set_live_roi is not None and self.cfg.detect.get("roi_test") == "conservative":
+                with cal._lock:
+                    if (cal.tray_mode and cal.tray_H is not None and cal.tray_status.get("ok")
+                            and cal.tray_status.get("live")):
+                        set_live_roi(cal.tray_roi_px(expand=False))
             changed = cal.tray_H is not None and (before is None or not np.allclose(before, cal.tray_H))
             if changed and cal.tray_cfg.get("auto_roi", True) and not self.cfg.detect.get("roi") \
                     and hasattr(self.detector, "set_roi"):

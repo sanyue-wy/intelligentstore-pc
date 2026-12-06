@@ -79,8 +79,8 @@ TRAY_DEFAULTS: Dict = {
     "focal_px": None,
     # ---- 推理前掩膜 (只作用于送 YOLO 的副本, 不改原图/调试画面)
     # 内框外扩 mask_margin_mm 后在 z = mask_height_mm 平面上的投影, 与地面内框(z=0)投影取并集/凸包。
-    "mask_margin_mm": 0.0,      # 掩膜在托盘坐标里的外扩量 (mm); 0 = 不外扩
-    "mask_height_mm": None,     # 掩膜取哪个高度平面; None = 取 classes.json 里最大的 height_mm
+    "mask_margin_mm": 5.0,      # 掩膜在托盘坐标里的外扩量 (mm); 显式 0 仍可关闭外扩
+    "mask_height_mm": None,     # None = classes.json 最大 height_mm + 5mm (需实测高度)
 }
 
 _AXES = {"tray_x": (1, 0), "-tray_x": (-1, 0), "tray_y": (0, 1), "-tray_y": (0, -1)}

@@ -2,6 +2,8 @@
 
 原理与坐标链见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；签名与配置键见 [`INTERFACE.md`](INTERFACE.md)。
 
+贴边高物体漏检的定位、毫米 ROI 启用与现场验收见 [`HEIGHT_AWARE_ROI.md`](HEIGHT_AWARE_ROI.md)。
+
 ## 常用操作
 
 ### 1. 无硬件联调

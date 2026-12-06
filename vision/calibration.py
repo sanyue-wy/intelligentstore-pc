@@ -621,27 +621,33 @@ class CoordinateCalibrator(VisionCalibrator):
 
         「内框(z=0)」与「内框外扩 tray.mask_margin_mm 后在 z=mask_height_mm 平面」都投影到
         原图, 取凸包: 保留贴壁货物顶部, 同时把托盘壁顶一圈含进来 (预期边界, 见任务说明)。
-        mask_height_mm=None 时用 classes.json 里最大的 height_mm (调用方传入), 并打印来源。
+        mask_height_mm=None 时用 classes.json 里最大的 height_mm + 5mm, 并打印来源。
         位姿求解失败 (perspective=off / 退化四角) 时返回 [] —— 调用方应回退 detector.roi。
         """
         if self.tray_H is None or self.tray_pose is None:
             return []
         cfg = self.tray_cfg
-        m = float(cfg.get("mask_margin_mm") or 0.0)
+        m = float(cfg.get("mask_margin_mm", 5.0) or 0.0)
         h_raw = cfg.get("mask_height_mm", None)
         if h_raw in (None, ""):
             h = float(class_max_height_mm or 0.0)
-            src = "classes.json 最大 height_mm"
+            h = h + 5.0 if h > 0 else 0.0
+            src = "classes.json 最大 height_mm + 5mm"
         else:
             h = float(h_raw or 0.0)
             src = "tray.mask_height_mm"
-        h = max(0.0, h)
+        if not np.isfinite([h, m]).all() or h < 0 or m < 0:
+            logger.warning("推理掩膜高度/外扩无效, 回退像素 ROI")
+            return []
+        if h >= float(self.tray_pose["height_mm"]):
+            logger.warning("推理掩膜高度不能达到或超过镜头高度, 回退像素 ROI")
+            return []
         info = {"h_mm": round(h, 2), "margin_mm": round(m, 2), "source": src}
         if getattr(self, "_infer_mask_info", None) != info:
             self._infer_mask_info = info
             logger.info("推理掩膜: 高度 %.1f mm (来源: %s), 外扩 %.1f mm", h, src, m)
-        base = traymod.mask_box_pts(cfg, 0.0)          # 地面内框 z=0
-        grown = traymod.mask_box_pts(cfg, m)           # 外扩后的边
+        base = traymod.mask_box_pts(cfg, m)            # 地面也外扩, 保留近壁件底部
+        grown = traymod.mask_box_pts(cfg, m)           # 高度平面同样外扩
         pts = [self.tray_to_pixel(base)]
         at_h = self._tray_to_pixel_at(grown, h)
         if at_h is not None:
@@ -655,12 +661,12 @@ class CoordinateCalibrator(VisionCalibrator):
         return hull.round(1).tolist()
 
     @_locked
-    def tray_roi_px(self) -> List[List[float]]:
-        """托盘内框外扩 roi_margin_mm 的像素多边形 (沿边加密, 畸变后仍贴合)。"""
+    def tray_roi_px(self, *, expand: bool = True) -> List[List[float]]:
+        """内框像素多边形，旧模式默认外扩 roi_margin_mm。"""
         if self.tray_H is None:
             return []
         W, H = float(self.tray_cfg["inner_w_mm"]), float(self.tray_cfg["inner_h_mm"])
-        m = float(self.tray_cfg.get("roi_margin_mm", 6))
+        m = float(self.tray_cfg.get("roi_margin_mm", 6)) if expand else 0.0
         cs = [(-m, -m), (W + m, -m), (W + m, H + m), (-m, H + m)]
         pts = []
         for i in range(4):

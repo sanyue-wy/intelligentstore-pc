@@ -69,12 +69,13 @@ DEFAULTS: Dict[str, Any] = {
         # A8: 薄壁件 (classes.json thin_wall=true) 专用视差系数; null = 同 parallax_factor。
         "parallax_factor_thin": None,
         "min_area_px": 250, "max_area_px": 0, "roi": [], "edge_margin_px": 0,
+        "roi_test": "conservative", "center_ratio": 0.5, "keep_margin_mm": 5.0,
         # A4 QR 时间预算: 按「整次 scan」计 (不是每件); 0 = 本次 scan 完全不解码
         "qr_budget_ms": 500,
         # A4 require_info=true 且信息解不出时压到的置信度 (须 < COMMIT_CONF 0.45 才会抖料)
         "require_info_conf": 0.43,
         # ---- 推理前掩膜 + 跨边软硬双闸 (默认全部关闭/无掩膜 = 与基线逐字段一致)
-        "mask_outside_roi": True,      # 有掩膜多边形/ROI 时, 只把送模型的副本涂黑外部
+        "mask_outside_roi": False,     # 未知高度默认整帧；掩膜仅供显式选择或非比赛 A/B 调试
         "roi_mask_inset_px": 0,        # 掩膜内缩微调 (px); 内缩后全空会回退未内缩
         "roi_mask_fill": "black",      # black | tray_mean
         "hard_drop_roi_overlap": 0.0,  # 建议 0.30: 框内面积在掩膜内的比例低于它 -> 硬丢

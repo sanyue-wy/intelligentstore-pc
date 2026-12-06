@@ -74,6 +74,8 @@ def t2d(t):
             "conf": round(t.confidence, 3), "u": t.u_pixel, "v": t.v_pixel,
             "x_mm": t.x_mm, "y_mm": t.y_mm, "hits": t.hits, "category": t.category,
             "shape": getattr(t, "shape", ""),
+            "auto_pick_allowed": getattr(t, "auto_pick_allowed", True),
+            "auto_pick_reason": getattr(t, "auto_pick_reason", ""),
             "diag": dict(getattr(t, "diagnostics", None) or {}),
             "angle": t.angle_deg}
 
@@ -265,6 +267,10 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
 <body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
+<div><label><input type="checkbox" id="rejectv" disabled onchange="diagset()"> 显示过滤前</label>
+<label title="仅当前调试会话生效，不改 ROI 过滤规则；关闭后用于 A/B 对比。比赛模式禁止修改。"><input type="checkbox" id="maskv" disabled onchange="diagset()"> 启用推理掩膜</label></div>
+<div class="dim">预览与 Scan 共用；过滤框/原因仅显示最近一帧，不是 Scan 累计过滤列表。</div>
+<div id="roi_status"></div><div id="diag_status" class="hint"></div>
 <div id="msg"></div><div id="tb"></div></div>
 <div id="r"><div class="tabs"><button onclick="tab('st')" id="t_st" class="on">状态</button><button onclick="tab('cal')" id="t_cal">标定/ROI</button>
 <button onclick="tab('tray')" id="t_tray">托盘</button><button onclick="tab('dist')" id="t_dist">畸变</button>
@@ -375,10 +381,11 @@ $('v').onclick=async e=>{let r=$('v').getBoundingClientRect();let k=$('v').natur
  if($('goto').checked){if(!confirm(`机械臂开到 (${d.x_mm}, ${d.y_mm}) 上方? 确认周围无障碍`))return;$('msg').innerText+='  移动中...';
   let g=await post('/api/goto',{u,v,h:hh});$('msg').innerText=g.ok?`到位: 目标(${g.target}) 实际(${g.reached}) 偏差 ${g.err_mm} mm — 看夹爪是否正对货物中心`:'失败: '+g.error}}
 async function scan(){$('msg').innerText='扫描中...';let d=await post('/api/scan');
- $('msg').innerText=JSON.stringify(d.stat);let h='<table><tr><th>#</th><th>名称</th><th>类别</th><th>颜色</th><th>置信</th><th>像素</th><th>mm</th><th>帧</th><th>颜色冲突</th></tr>';
+ $('msg').innerText=JSON.stringify(d.stat);let h='<table><tr><th>#</th><th>名称</th><th>类别</th><th>颜色</th><th>置信</th><th>像素</th><th>mm</th><th>帧</th><th>颜色冲突</th><th>抓取状态</th></tr>';
  for(let t of d.targets){let g=t.diag||{},cf=g.color_conflict;
   h+=`<tr${cf?' style="background:#3a1030"':''}><td>${t.id}</td><td>${t.label}</td><td>${t.class}</td><td>${t.color}</td><td>${t.conf}</td><td>${t.u},${t.v}</td><td>${t.x_mm},${t.y_mm}</td><td>${t.hits}</td>`;
   h+=cf?`<td><span class=bad>HSV=${g.hsv_color} / 类名=${g.model_color}</span><br><button onclick="accHSV('${t.class}','${t.shape}','${g.model_color}','${g.hsv_color}')">按 HSV</button><button onclick="goColor('${g.model_color}')">去颜色页重新采样</button><button onclick="forceColor('${t.class}','${g.hsv_color}')">本类强制颜色</button></td>`:'<td>-</td>';
+  h+=t.auto_pick_allowed===false?'<td class=bad>待确认／禁止自动抓取</td>':'<td>通过托盘归属检查</td>';
   h+='</tr>'}
  $('tb').innerHTML=h+'</table>';await wbget()}
 async function accHSV(cls,shape,mc,hc){let d=await post('/api/color/accept_hsv',{class_name:cls,shape:shape,model_color:mc,hsv_color:hc});
@@ -451,8 +458,23 @@ async function run(id){let r=await J('/api/run?id='+id);let h=`<h4>${id} ${r.res
  <td>${i.scan?`<button onclick="arch('${id}','${i.scan}')">归档</button>`:''}</td></tr>`).join('')+'</table>';
  h+='<pre>'+(r.events||[]).map(e=>`[${e.t}] ${e.msg}`).join('\n')+'</pre>';$('rundetail').innerHTML=h}
 async function arch(id,scan){let note=prompt('备注 (哪里识别错了)','');if(note===null)return;let d=await post('/api/regress/add',{run:id,scan,note});$('msg').innerText=d.ok?'已归档到 '+d.path+' (换模型后: vision_tool.py regress)':d.error}
-let TRAYMODE=false;
-async function refresh(){let s=await J('/api/status');ARM=s.arm;TRAYMODE=s.tray_mode;$('gotobox').style.display=ARM?'':'none';
+let TRAYMODE=false, diagBusy=false;
+function diagstatus(d){
+ const v=d.debug_view||{}, r=d.roi_test||{};
+ if(!diagBusy){$('rejectv').checked=!!v.show_rejected;$('maskv').checked=!!v.mask_outside_roi}
+ $('rejectv').disabled=diagBusy||!v.show_rejected_supported;
+ $('maskv').disabled=diagBusy||!v.mask_supported||!!v.race_mode;
+ $('roi_status').className=r.available===false?'hint':'';
+ $('roi_status').innerText=`ROI 模式: ${r.mode||'未知'}${r.available===false?' · 回退/不可用':''}${r.fallback_reason?' · '+r.fallback_reason:''}`;
+ $('diag_status').innerText=v.race_mode?'比赛模式：禁止切换推理掩膜':v.mask_supported&&!v.mask_outside_roi?'诊断 A/B：推理掩膜已关闭（ROI 过滤仍生效；不保存配置）':'';
+}
+async function diagset(){
+ diagBusy=true;$('rejectv').disabled=true;$('maskv').disabled=true;
+ try{const d=await post('/api/view',{show_rejected:$('rejectv').checked,mask_outside_roi:$('maskv').checked});
+  diagBusy=false;diagstatus(d);if(d.error)$('diag_status').innerText=d.error;
+ }catch(e){diagBusy=false;$('diag_status').innerText='切换失败，下次状态刷新将恢复实际值：'+e}
+}
+async function refresh(){let s=await J('/api/status');ARM=s.arm;TRAYMODE=s.tray_mode;diagstatus(s);$('gotobox').style.display=ARM?'':'none';
  let p=s.problems.length?'<span class=bad>'+s.problems.join('\n')+'</span>':'<span class=ok>无问题</span>';
  if(s.hints&&s.hints.length)p+='\n<span class=hint>提示: '+s.hints.join('\n')+'</span>';
  $('st').innerHTML=`相机: ${s.camera}\nFPS: ${s.fps}  相机FPS: ${s.camera_fps}\n引擎: ${s.engine}\n标定: ${s.calib}${s.tray_mode?`\n托盘: ${s.tray.ok?'已定位':'未定位'} ${s.tray.msg||''} 参考点 ${s.tray.ref_points||0} 个 误差 ${JSON.stringify(s.tray.per_point_mm||[])} mm`:''}\n下位机: ${s.arm?'已连接 (--arm)':'未连接'}\n${p}`;
@@ -823,6 +845,22 @@ def cmd_web(args):
         return buf.getvalue()
 
     view = {"undist": False, "infer": False}
+
+    def diagnostic_status():
+        from vision.config import race_mode
+        with svc._detect_lock:
+            det = svc.detector
+            roi_status = (det.roi_test_status() if hasattr(det, "roi_test_status") else
+                          {"mode": "legacy", "available": False,
+                           "fallback_reason": "当前检测器不提供 ROI 模式诊断"})
+            return {"roi_test": roi_status, "debug_view": {
+                "show_rejected": bool(getattr(det, "show_rejected", False)),
+                "show_rejected_supported": hasattr(det, "show_rejected"),
+                "mask_outside_roi": bool(getattr(det, "mask_outside_roi", False)),
+                "mask_supported": hasattr(det, "mask_outside_roi"),
+                "race_mode": bool(race_mode()),
+            }}
+
     chess = {"dir": os.path.join(ROOT, "tools", "chess_images"), "cols": 9, "rows": 6, "square": 20.0}
 
     def tray_get():
@@ -1180,7 +1218,7 @@ def cmd_web(args):
                             "problems": rep["problems"], "hints": rep.get("hints", []),
                             "last_scan": svc.last_scan,
                             "arm": arm["client"] is not None, "tray_mode": svc.calibrator.tray_mode,
-                            "tray": svc.calibrator.tray_status})
+                            "tray": svc.calibrator.tray_status, **diagnostic_status()})
             elif u.path == "/api/pixel":
                 hh = float(q.get("h", ["0"])[0] or 0)
                 x, y = svc.calibrator.pixel_to_robot(float(q["u"]), float(q["v"]), hh)
@@ -1356,6 +1394,20 @@ def cmd_web(args):
                 self._json(chess_clear())
             elif u == "/api/view":
                 body = self._body()
+                error = None
+                if "show_rejected" in body or "mask_outside_roi" in body:
+                    from vision.config import race_mode
+                    with svc._detect_lock:
+                        det = svc.detector
+                        if "show_rejected" in body and hasattr(det, "show_rejected"):
+                            det.show_rejected = bool(body["show_rejected"])
+                        if "mask_outside_roi" in body and hasattr(det, "mask_outside_roi"):
+                            requested = bool(body["mask_outside_roi"])
+                            if requested != det.mask_outside_roi:
+                                if race_mode():
+                                    error = "比赛模式禁止修改推理掩膜"
+                                else:
+                                    det.mask_outside_roi = requested
                 if "undist" in body:
                     view["undist"] = bool(body.get("undist"))
                 if "infer" in body:
@@ -1366,7 +1418,10 @@ def cmd_web(args):
                     except Exception:
                         log.exception("切换推理输入图预览失败")
                         view["infer"] = False
-                self._json(view)
+                result = {**view, **diagnostic_status()}
+                if error:
+                    result.update(ok=False, error=error)
+                self._json(result)
             elif u == "/api/regress/add":
                 self._json(regress_add(self._body()))
             elif _webui_comm is not None and u == "/api/comm/connect":

@@ -167,7 +167,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         self.rejected: Dict[str, int] = {}          # 最近一次过滤掉的原因统计 (调试用)
         # ---- 跨边软硬双闸 (向后兼容默认值: 全部关闭 = 与基线逐字段一致)
         # mask_outside_roi: 有掩膜多边形(或 ROI)时, 只把副本里多边形外部涂黑/均值再送模型
-        self.mask_outside_roi = bool(det_cfg.get("mask_outside_roi", True))
+        self.mask_outside_roi = bool(det_cfg.get("mask_outside_roi", False))
         self.roi_mask_inset_px = max(0, int(float(det_cfg.get("roi_mask_inset_px", 0) or 0)))
         self.roi_mask_fill = str(det_cfg.get("roi_mask_fill", "black") or "black").strip().lower()
         if self.roi_mask_fill not in ("black", "tray_mean"):
@@ -188,7 +188,21 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         self._infer_mask_poly: Optional[np.ndarray] = None
         self._mask_version = 0
         self._mask_cache: Optional[Tuple[tuple, np.ndarray]] = None
-        self.det_rejects: List[Dict] = []          # 本帧检测门禁拒绝明细 (独立于 service.last_scan_rejects)
+        self.det_rejects: List[Dict] = []          # 本次 scan 累积的门禁明细
+        self.last_frame_rejects: List[Dict] = []    # 只画最后一帧, 不叠加多帧旧框
+        self.show_rejected = False                 # 调试显示开关, 不改变识别/抓取
+        self.roi_test = str(det_cfg.get("roi_test", "conservative"))
+        if self.roi_test not in ("conservative", "center_px", "tray_mm"):
+            raise ValueError("detect.roi_test must be conservative, center_px or tray_mm")
+        self.center_ratio = float(det_cfg.get("center_ratio", 0.5))
+        self.keep_margin_mm = float(det_cfg.get("keep_margin_mm", 5.0))
+        if not np.isfinite(self.center_ratio) or not 0 <= self.center_ratio <= 1:
+            raise ValueError("detect.center_ratio must be finite and within [0, 1]")
+        if not np.isfinite(self.keep_margin_mm) or self.keep_margin_mm < 0:
+            raise ValueError("detect.keep_margin_mm must be finite and nonnegative")
+        self._tray_test = None
+        self._tray_test_ready = None
+        self._live_tray_roi = None
         self.save_infer_preview = False            # service 在非比赛模式 + 开关打开时置 True
         self.last_infer_frame: Optional[np.ndarray] = None   # 按引用保存, 不复制
         self._qr = None
@@ -209,6 +223,11 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         """设置托盘 ROI 多边形 (像素)。空列表 = 不限制。"""
         self.roi = np.array(polygon, dtype=np.float32).reshape(-1, 2) if polygon else None
         self._invalidate_mask()
+
+    def set_live_tray_roi(self, polygon):
+        """使用当前定位的未外扩内框判断候选能否自动抓取。"""
+        poly = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+        self._live_tray_roi = poly if len(poly) >= 3 and np.isfinite(poly).all() else None
 
     def set_infer_mask_poly(self, polygon):
         """设置推理副本掩膜多边形 (像素)。与中心点判定 self.roi 相互独立。
@@ -304,8 +323,108 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                 hs.append(float(c.get("height_mm") or 0))
             except (TypeError, ValueError):
                 pass
-        hs = [x for x in hs if x > 0]
+        hs = [x for x in hs if np.isfinite(x) and x > 0]
         return max(hs) if hs else None
+
+    def set_tray_test(self, fn, ready=None):
+        """注入 fn(u, v, height_mm) -> {inside, x_mm, y_mm}。
+
+        ready() 返回当前不可用原因 (空串=可用), 每次检测动态检查位姿, 不缓存旧标定。
+        """
+        self._tray_test, self._tray_test_ready = fn, ready
+
+    def _class_height(self, name):
+        try:
+            h = float(self.class_meta.get(name, {}).get("height_mm"))
+            return h if np.isfinite(h) and h > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def roi_test_status(self) -> dict:
+        reason = ""
+        if self.roi_test == "conservative" and self._live_tray_roi is None:
+            reason = "roi_unavailable: candidates_only"
+        if self.roi_test == "tray_mm":
+            if self._tray_test is None:
+                reason = "tray_test_not_bound"
+            elif self._tray_test_ready is not None:
+                try:
+                    reason = self._tray_test_ready() or ""
+                except Exception as exc:
+                    reason = "tray_test_unavailable: " + str(exc)
+            missing = [n for n in getattr(self.engine, "class_names", [])
+                       if self._class_height(n) is None]
+            if missing:
+                reason = "; ".join(filter(None, [reason, "missing_height: " + ", ".join(missing)]))
+        return {"mode": self.roi_test, "available": not bool(reason),
+                "fallback_reason": reason, "center_ratio": self.center_ratio,
+                "keep_margin_mm": self.keep_margin_mm}
+
+    def _box_within_roi(self, d: Detection) -> bool:
+        """只证明框在像素 ROI 内，不声称测得接触点。接触边界也算待确认。
+
+        四角在内还不够：凹多边形可能穿过框，逐段排除与闭矩形相交的边。
+        """
+        poly = self._live_tray_roi
+        if poly is None or not np.isfinite([d.x1, d.y1, d.x2, d.y2]).all():
+            return False
+        if d.x2 <= d.x1 or d.y2 <= d.y1:
+            return False
+        corners = [(d.x1, d.y1), (d.x2, d.y1), (d.x2, d.y2), (d.x1, d.y2)]
+        if any(cv2.pointPolygonTest(poly, (float(x), float(y)), False) <= 0
+               for x, y in corners):
+            return False
+        points = poly
+        for a, b in zip(points, np.roll(points, -1, axis=0)):
+            t0, t1 = 0.0, 1.0
+            for start, delta, low, high in ((a[0], b[0] - a[0], d.x1, d.x2),
+                                           (a[1], b[1] - a[1], d.y1, d.y2)):
+                if abs(float(delta)) < 1e-12:
+                    if start < low or start > high:
+                        break
+                else:
+                    near, far = sorted(((low - start) / delta, (high - start) / delta))
+                    t0, t1 = max(t0, near), min(t1, far)
+                    if t0 > t1:
+                        break
+            else:
+                return False
+        return True
+
+    def _roi_result(self, d: Detection) -> dict:
+        """保守模式不按高度猜落点；高度补偿模式仍只是可调近似。"""
+        if self.roi_test == "conservative":
+            interior = self._box_within_roi(d)
+            reason = "" if interior else ("roi_unavailable" if self._live_tray_roi is None
+                                           else "tray_membership_uncertain")
+            # 未知高度下，连完全在投影外的框也不能仅凭二维位置断言托盘外。
+            return {"requested": self.roi_test, "mode": "conservative", "inside": True,
+                    "state": "interior" if interior else "boundary_candidate",
+                    "auto_pick_allowed": interior, "auto_pick_reason": reason}
+        result = {"requested": self.roi_test, "mode": "center_px"}
+        if self.roi_test == "tray_mm":
+            try:
+                if self._tray_test is None:
+                    raise ValueError("tray_test_not_bound")
+                reason = self._tray_test_ready() if self._tray_test_ready else ""
+                if reason:
+                    raise ValueError(reason)
+                height = self._class_height(d.name)
+                if height is None:
+                    raise ValueError("missing_height: " + d.name)
+                hc = height * self.center_ratio
+                projected = self._tray_test(float(d.cx), float(d.cy), hc)
+                x, y = float(projected["x_mm"]), float(projected["y_mm"])
+                if not np.isfinite([x, y]).all():
+                    raise ValueError("nonfinite_tray_point")
+                return {"requested": self.roi_test, "mode": "tray_mm",
+                        "inside": bool(projected["inside"]), "x_mm": x, "y_mm": y,
+                        "height_mm": hc, "keep_margin_mm": self.keep_margin_mm}
+            except Exception as exc:
+                result["fallback_reason"] = str(exc)
+        result["inside"] = (self.roi is None or cv2.pointPolygonTest(
+            self.roi, (float(d.cx), float(d.cy)), False) >= 0)
+        return result
 
     def _keep(self, d: Detection, w: int, h: int) -> Optional[str]:
         """返回 None 表示保留, 否则返回丢弃原因。"""
@@ -317,10 +436,16 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         m = self.edge_margin_px
         if m and (d.x1 < m or d.y1 < m or d.x2 > w - m or d.y2 > h - m):
             return "at_edge"
-        if self.roi is not None and cv2.pointPolygonTest(self.roi, (float(d.cx), float(d.cy)), False) < 0:
-            return "outside_roi"
+        roi_result = self._roi_result(d)
+        if self.roi_test != "center_px":
+            try:
+                d.roi_test_result = roi_result
+            except AttributeError:  # 第三方只读 Detection 仍可过滤, 仅不附加诊断
+                pass
+        if not roi_result["inside"]:
+            return "outside_tray_mm" if roi_result["mode"] == "tray_mm" else "outside_roi"
         overlap = getattr(d, "roi_overlap", None)
-        if self.hard_drop_roi_overlap > 0 and overlap is not None \
+        if self.roi_test != "conservative" and self.hard_drop_roi_overlap > 0 and overlap is not None \
                 and overlap < self.hard_drop_roi_overlap:
             return "outside_roi_overlap"
         aspect = getattr(d, "aspect_ratio", self._aspect_of(d))
@@ -366,6 +491,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         掩膜只作用于**原尺寸副本** infer_frame: 原 frame (调试画面/GrabCut/HSV)
         永远不被修改; 无掩膜时直接把原帧交给引擎 (与基线一致)。
         """
+        self.last_frame_rejects = []
         h, w = frame.shape[:2]
         mask = self._mask_for(h, w)
         if mask is not None and self.mask_outside_roi:
@@ -399,20 +525,26 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                 rej[why] = rej.get(why, 0) + 1
                 ov = getattr(d, "roi_overlap", None)
                 asp = float(getattr(d, "aspect_ratio", self._aspect_of(d)))
-                self.det_rejects.append({
+                detail = {
                     "reason": why,
+                    "class_name": d.name,
                     "bbox": [round(float(d.x1), 1), round(float(d.y1), 1),
                              round(float(d.x2), 1), round(float(d.y2), 1)],
                     "overlap": (None if ov is None else round(float(ov), 4)),
                     "aspect_ratio": round(asp, 3),
-                })
+                }
+                if getattr(d, "roi_test_result", None):
+                    detail["roi_test"] = dict(d.roi_test_result)
+                self.det_rejects.append(detail)
+                self.last_frame_rejects.append(detail)
         self.rejected = rej
         return kept
 
     def detect(self, bgr_frame: np.ndarray) -> List[VisionTarget]:
+        self.det_rejects = []          # 无图/HSV 回退时也不能残留上轮明细
+        self.last_frame_rejects = []
         if bgr_frame is None or bgr_frame.size == 0:
             return []
-        self.det_rejects = []          # 先清: HSV 回退时也不能把上一轮的明细当成本轮
         if not self._engine_ready():
             return self._hsv_fallback(bgr_frame)
         self._reset_qr_budget()
@@ -427,6 +559,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
     def detect_fast(self, bgr_frame: np.ndarray) -> List[VisionTarget]:
         """只推理不精定位 (实时预览用)。"""
         self.det_rejects = []
+        self.last_frame_rejects = []
         if not self._engine_ready():
             return self._hsv_fallback(bgr_frame)
         return [self._build_target(bgr_frame, d, i + 1, refine=False)
@@ -455,10 +588,11 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         匹配**与类别无关** (同一个框跨帧被认成不同类名也照合, 类别按加权投票取多数);
         「同类优先」只在**距离并列**时做 tie-breaker, 不作硬过滤。``min_hits`` 语义不变。
         """
+        self.det_rejects = []          # 无图/HSV 回退时也不能残留上轮明细
+        self.last_frame_rejects = []
         frames = [f for f in frames if f is not None and f.size]
         if not frames:
             return [], None
-        self.det_rejects = []          # 先清: HSV 回退时也不能把上一轮的明细当成本轮
         if not self._engine_ready():
             return self._hsv_fallback(frames[-1]), frames[-1]
         self._reset_qr_budget()
@@ -509,7 +643,21 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             conf = float(np.mean([d.conf for d in same])) * min(1.0, hits / n + 0.2)
             # 用中位框做精定位 (抗单帧抖动)
             box = np.median(np.array([[d.x1, d.y1, d.x2, d.y2] for d in same]), axis=0)
-            finals.append((Detection(cls_id, same[0].name, conf, *box.tolist()), hits))
+            fused = Detection(cls_id, same[0].name, conf, *box.tolist())
+            if self.roi_test == "tray_mm":
+                # 融合框是新的像素估计, 按最终类别高度再检查一次。
+                result = self._roi_result(fused)
+                fused.roi_test_result = result
+                if not result["inside"]:
+                    self.det_rejects.append({
+                        "reason": "outside_tray_mm" if result["mode"] == "tray_mm" else "outside_roi",
+                        "phase": "fusion", "class_name": fused.name,
+                        "bbox": [round(float(v), 1) for v in box],
+                        "overlap": None, "aspect_ratio": round(self._aspect_of(fused), 3),
+                        "roi_test": result,
+                    })
+                    continue
+            finals.append((fused, hits))
         # A4.1: 定稿后按置信度从高到低规划扫码 (预算整次 scan 共享、命中即停), 结果按原顺序写回
         plan = self._qr_plan(ref, [d for d, _ in finals])
         targets: List[VisionTarget] = []
@@ -669,6 +817,10 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         mask_poly_active = self._active_mask_polygon() is not None
         overlap = getattr(d, "roi_overlap", None)
         aspect = getattr(d, "aspect_ratio", None)
+        if self.roi_test != "center_px":
+            tgt_roi_result = self._roi_result(d)  # 融合框/多数类可能变化，重新判定/记录
+        else:
+            tgt_roi_result = None
         if mask_poly_active:
             if overlap is None:
                 mask = self._mask_for(h_img, w_img)
@@ -676,7 +828,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             if aspect is None:
                 aspect = self._aspect_of(d)
         soft_depressed = False
-        if mask_poly_active and self.soft_roi_overlap > 0 and overlap is not None \
+        if self.roi_test != "conservative" and mask_poly_active and self.soft_roi_overlap > 0 and overlap is not None \
                 and self.hard_drop_roi_overlap <= overlap < self.soft_roi_overlap:
             conf = min(conf, self.soft_conf_cap)
             soft_depressed = True
@@ -699,6 +851,10 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             "qr_attempted": bool(qr["attempted"]),
             "qr_budget_exhausted": bool(qr["exhausted"] or self._qr_exhausted),
         })
+        if tgt_roi_result is not None:
+            tgt.diagnostics["roi_test"] = tgt_roi_result
+            tgt.auto_pick_allowed = tgt_roi_result.get("auto_pick_allowed", True)
+            tgt.auto_pick_reason = tgt_roi_result.get("auto_pick_reason", "")
         if mask_poly_active:
             # 仅在掩膜/ROI 生效时写, 保证「未配置时与基线逐字段一致」
             if overlap is not None:
@@ -1001,12 +1157,34 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         if not self._engine_ready():
             return super().annotate(bgr_frame, targets)
         vis = bgr_frame.copy()
-        if self.roi is not None:
-            cv2.polylines(vis, [self.roi.astype(np.int32)], True, (0, 200, 255), 1)
+        roi = self._live_tray_roi if self.roi_test == "conservative" else self.roi
+        if roi is not None:
+            cv2.polylines(vis, [roi.astype(np.int32)], True, (0, 200, 255), 1)
+        if self.show_rejected:
+            poly = self._active_mask_polygon()
+            if poly is not None:
+                # 虚线=模型输入掩膜; 实线=旧像素中心判定 ROI, 两者语义不同。
+                pts = np.asarray(poly, dtype=float).reshape(-1, 2)
+                for a, b in zip(pts, np.roll(pts, -1, axis=0)):
+                    length = float(np.linalg.norm(b - a))
+                    for start in np.arange(0, length, 12):
+                        p = a + (b - a) * start / max(length, 1)
+                        q = a + (b - a) * min(start + 6, length) / max(length, 1)
+                        cv2.line(vis, tuple(p.astype(int)), tuple(q.astype(int)), (255, 200, 0), 1)
+            for reject in self.last_frame_rejects:
+                x1, y1, x2, y2 = map(int, reject["bbox"])
+                cv2.rectangle(vis, (x1, y1), (x2, y2), (130, 130, 130), 2)
+                txt = reject["reason"]
+                point = reject.get("roi_test", {})
+                if point.get("mode") == "tray_mm":
+                    txt += f" ({point['x_mm']:.1f},{point['y_mm']:.1f})mm"
+                cv2.putText(vis, txt, (max(0, x1), max(12, y1 - 5)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 255), 1)
         for t in targets:
             # A1: 颜色冲突目标用洋红醒目色 + 文字标「冲突」, 调试台一眼能看到仲裁对象
             _cf = bool((getattr(t, "diagnostics", None) or {}).get("color_conflict"))
-            c = (255, 0, 255) if _cf else _DRAW.get(t.color, (255, 255, 255))
+            pending = not getattr(t, "auto_pick_allowed", True)
+            c = (0, 180, 255) if pending else ((255, 0, 255) if _cf else _DRAW.get(t.color, (255, 255, 255)))
             if t.bbox:
                 x1, y1, x2, y2 = [int(v) for v in t.bbox]
                 cv2.rectangle(vis, (x1, y1), (x2, y2), c, 2)
@@ -1014,7 +1192,8 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                 x1, y1 = int(t.u_pixel) - 20, int(t.v_pixel) - 20
             u, v = int(t.u_pixel), int(t.v_pixel)
             cv2.drawMarker(vis, (u, v), (255, 255, 255), cv2.MARKER_CROSS, 14, 2)
-            txt = f"#{t.target_id} {t.class_name}/{t.color} {t.confidence:.2f} ({t.x_mm:.1f},{t.y_mm:.1f})"
+            coords = "ROI PENDING - NO AUTO PICK" if pending else f"({t.x_mm:.1f},{t.y_mm:.1f})"
+            txt = f"#{t.target_id} {t.class_name}/{t.color} {t.confidence:.2f} {coords}"
             if _cf:
                 _d = t.diagnostics or {}
                 txt += f" 冲突 HSV={_d.get('hsv_color')} 类名={_d.get('model_color')}"

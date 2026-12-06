@@ -1908,7 +1908,8 @@ class TestTrayInferMask(unittest.TestCase):
         p = os.path.join(d, "vision_config.json")
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"record": {"enabled": False},
-                       "detect": detect or {},
+                       "detect": {"roi_test": "center_px", "mask_outside_roi": True,
+                                  **(detect or {})},
                        "camera": camera or {"type": "synthetic"}}, f, ensure_ascii=False)
         return load_vision_config(p)
 

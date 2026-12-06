@@ -79,30 +79,36 @@
   ],
   "hsv": {
     "black_v_max": 60,
-    "white_s_max": 106,
-    "white_v_min": 80,
+    "white_s_max": 65,
+    "white_v_min": 103,
     "hue_bins": [
       [
         "red",
         0,
-        61
+        11
+      ],
+      [
+        "yellow",
+        12,
+        68
       ],
       [
         "blue",
-        62,
-        151
+        69,
+        146
       ],
       [
         "red",
-        152,
+        147,
         179
       ]
     ],
-    "_标定": "本次 4 点; 更新: white; 色相区间保持不变",
+    "_标定": "本次 10 点; 更新: white; 色相区间保持不变",
     "imaging_fp": "7e4c55b2833c",
     "_centers": {
-      "red": 1,
-      "blue": 122
+      "red": 0,
+      "yellow": 23,
+      "blue": 113
     },
     "_updated": [
       "white"

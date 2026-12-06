@@ -286,8 +286,11 @@ class ScanLimitFilterTest(_EnvGuard):
     """A2: scan() 返回前把越界目标剔掉, 返回结构不变, 证据留在 last_scan_rejects。"""
 
     def _service(self, targets, limits=None):
+        from vision.config import load_vision_config
+        cfg = load_vision_config()
+        cfg.detect["roi_test"] = "center_px"  # 本组隔离测试 A2 限位, 候选归属由桩后端预先确认
         svc = VisionService(MessageBus(), detector_factory=lambda cal: _FakeDetector(targets),
-                            continuous_detect=False)
+                            continuous_detect=False, config=cfg)
         self.addCleanup(svc.stop)
         svc.calibrator.robot_limits_mm = limits
         svc.calibrator.tray_margin_mm = None
