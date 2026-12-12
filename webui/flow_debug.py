@@ -95,23 +95,23 @@ class FlowDebug:
             if any(not getattr(t, "auto_pick_allowed", True) for t in self.targets):
                 return {"ok": False, "error": "无可抓目标，待确认候选禁止自动抓取"}
             return {"ok": False, "error": "无可抓目标 (可能都不可达/重叠)"}
-        if not getattr(chosen, "auto_pick_allowed", True):
-            return {"ok": False, "error": "托盘归属待确认，禁止自动抓取"}
-        x = getattr(chosen, "x_mm", None)
-        y = getattr(chosen, "y_mm", None)
-        if x is None or y is None:
-            try:
-                x, y = self.svc.calibrator.pixel_to_robot(
-                    float(chosen.u_pixel), float(chosen.v_pixel), float(body.get("h") or 0))
-            except Exception:
-                x, y = 0.0, 0.0
+        from communication.client import AutoPickAuthorization
+        allowed, reason = self.svc.validate_auto_pick(chosen)
+        if not allowed:
+            self._ev("拒绝执行：%s" % reason)
+            return {"ok": False, "error": reason}
+        reason = self.planner.assess(chosen, self.targets)
+        if reason:
+            return {"ok": False, "error": reason}
+        x, y = chosen.x_mm, chosen.y_mm
+        self.client.motion_calib_path = getattr(self.svc.calibrator, "config_path", None)
         try:
             slot = int(self.planner.slot_for(chosen))
         except Exception:
             slot = 0
         self._ev("执行: %s -> %d 号盒 (%.1f, %.1f)" % (getattr(chosen, "label", ""), slot, x, y))
         try:
-            res = self._ctrl().sort_one(float(x), float(y), slot)
+            res = self._ctrl().sort_one(x, y, slot, auto_pick=AutoPickAuthorization(self.svc, chosen))
         except Exception as e:
             return {"ok": False, "error": "动作异常: %s" % e}
         d = {

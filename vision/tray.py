@@ -60,7 +60,7 @@ TRAY_DEFAULTS: Dict = {
     "auto_roi": True,           # 未手动设 ROI 时, 用托盘内框 (外扩 roi_margin_mm) 当 ROI
     "roi_margin_mm": 6.0,
     "corners_px": [],           # 上次锁定的角点 (去畸变像素, 壁顶), 启动时先用
-    # ---- 固定托盘位置 (填了就不再自动检测托盘)
+    # ---- 固定托盘位置 (保留映射；自动抓取仍核对实时外沿)
     # 托盘内框在画面里的像素位置, 坐标系: 画面左上角为 (0,0), x 向右, y 向下 (原始画面像素)。
     #   {"x": 左上角x, "y": 左上角y, "w": 内框宽像素, "h": 内框高像素}
     #   或 {"x1","y1","x2","y2"} 左上角+右下角, 或 {"corners": [[左上],[右上],[右下],[左下]]}
@@ -253,7 +253,8 @@ def quad_from_points(pts: np.ndarray) -> Tuple[np.ndarray, List[np.ndarray]]:
 
 
 def detect_tray(frame: np.ndarray, cfg: Dict,
-                undistort: Optional[Callable[[np.ndarray], np.ndarray]] = None) -> TrayResult:
+                undistort: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+                *, check_aspect: bool = True) -> TrayResult:
     """在一帧里找白色托盘, 返回去畸变像素下的四个角 (TL TR BR BL)。"""
     if frame is None or frame.size == 0:
         return TrayResult(False, msg="无图像")
@@ -282,11 +283,43 @@ def detect_tray(frame: np.ndarray, cfg: Dict,
     persp = max(abs(top - bot) / max(top, bot, 1e-6), abs(lef - rig) / max(lef, rig, 1e-6))
     if persp > 0.04:
         tol = max(tol, 0.25)
-    if err > tol:
+    if check_aspect and err > tol:
         res.ok = False
         res.msg = (f"长宽比 {meas:.3f} 与配置 {expect:.3f} 相差 {err:.0%} "
                    f"(尺寸填错 / 相机太斜 / 托盘边被挡住 / 托盘在画面里转了 >30°)")
     return res
+
+
+def observation_reliable(res: TrayResult) -> bool:
+    """确认四条拟合边都有覆盖；四边形拟合的回退线不可用于抓取授权。"""
+    if not res.ok or res.corners is None or res.sides is None:
+        return False
+    q = np.asarray(res.corners)
+    if q.shape != (4, 2) or not np.isfinite(q).all() or len(res.sides) != 4:
+        return False
+    for i, pts in enumerate(res.sides):
+        a, b = q[i], q[(i + 1) % 4]
+        d = b - a
+        length = float(np.linalg.norm(d))
+        if length < 12 or len(pts) < 8:
+            return False
+        along = (pts - a) @ d / length**2
+        offset = np.abs((pts[:, 0] - a[0]) * d[1] - (pts[:, 1] - a[1]) * d[0]) / length
+        # 覆盖每边的中段，且支持点应接近实际拟合直线。
+        if any(np.count_nonzero((along >= low) & (along < high) & (offset <= 2.0)) < 2
+               for low, high in ((0.15, 0.35), (0.35, 0.55), (0.55, 0.75), (0.75, 0.85))):
+            return False
+    return True
+
+
+def corners_delta_px(observed: np.ndarray, reference: np.ndarray) -> float:
+    """已排序、同一高度平面上的四个角的最大像素位移。"""
+    a, b = np.asarray(observed), np.asarray(reference)
+    if a.shape != (4, 2) or b.shape != (4, 2) or not np.isfinite([a, b]).all():
+        return math.inf
+    # TL selected by minimum x+y can wrap around on strongly skewed projections.
+    # Compare the whole polygon with unchanged winding, independent of the starting vertex.
+    return min(float(np.linalg.norm(a - np.roll(b, i, axis=0), axis=1).max()) for i in range(4))
 
 
 # ============================================================================ 跟踪
@@ -301,6 +334,7 @@ class TrayTracker:
                 self.stable = np.float32(cfg["corners_px"]).reshape(4, 2)
             except Exception:
                 self.stable = None
+        self.reference = None if self.stable is None else self.stable.copy()
         self.last: Optional[TrayResult] = None
         self.fails = 0
         self.locked_live = False      # 本次运行是否已用实时画面锁定过
@@ -311,6 +345,7 @@ class TrayTracker:
         self.last = res
         self.event = ""
         if not res.ok:
+            self.pending.clear()
             self.fails += 1
             return False
         self.fails = 0

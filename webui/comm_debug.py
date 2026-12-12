@@ -151,34 +151,9 @@ class CommDebug:
 
     # ---------------------------------------------------------------- 限位 (A2)
     def _limit_verdict(self, x, y):
-        """
-        发送 MOVE 之前的越界判定 —— 与 scan 过滤 / 网页「点哪去哪」用的是
-        vision.limits 里同一个检查函数 (check_point / check_robot_xy)。
-        没有 vision 包或读不到配置时返回 None (不做拦截, 与基线行为一致)。
-        """
-        try:
-            from vision import limits as limitsmod
-        except Exception:
-            return None
-        if self.calibrator is not None:
-            try:
-                return self.calibrator.check_robot_xy(x, y)
-            except Exception as e:
-                self._log("ev", "限位检查异常 (不拦截): %s" % e)
-                return None
-        try:
-            import json
-            import os
-            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            path = os.environ.get("IS_CALIB_CONFIG") or os.path.join(root, "vision", "calib_config.json")
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            lim, margin, action = limitsmod.limits_from_config(data)
-            return limitsmod.check_point(x, y, limits=lim, tray_margin_mm=margin,
-                                         tray_margin_action=action, source="comm")
-        except Exception as e:
-            self._log("ev", "限位检查异常 (不拦截): %s" % e)
-            return None
+        from communication.client import check_motion_xy
+        path = getattr(self.calibrator, "config_path", None)
+        return check_motion_xy(x, y, path)
 
     # ---------------------------------------------------------------- 命令
     def send(self, body):
@@ -191,30 +166,27 @@ class CommDebug:
             tid = int(body.get("tid") or 0)
         except (TypeError, ValueError):
             tid = 0
-        try:
-            x = float(body.get("x") or 0)
-            y = float(body.get("y") or 0)
-        except (TypeError, ValueError):
-            x = y = 0.0
+        x, y = body.get("x"), body.get("y")
         try:
             slot = int(body.get("slot") or 0)
         except (TypeError, ValueError):
             slot = 0
         if cmd == "move":
             # A2: 越界目标不许进发送序列 —— 拦在 send_move 之前, 帧格式/协议不动
+            c.motion_calib_path = getattr(self.calibrator, "config_path", None)
             v = self._limit_verdict(x, y)
             if v is not None:
                 for w in (v.warnings or []):
                     self._log("ev", "限位提示: %s" % w)
                 if not v.ok:
-                    self._log("ev", "限位拦截 /comm MOVE x=%.1f y=%.1f: %s" % (x, y, v.reason))
+                    self._log("ev", "限位拦截 /comm MOVE: %s" % v.reason)
                     return {"ok": False, "cmd": cmd, "limit": v.as_dict(),
-                            "error": "坐标越界, 已拒绝发送 (x=%.1f, y=%.1f): %s" % (x, y, v.reason)}
+                            "error": "MOVE 已拒绝：%s" % v.reason}
         table = {
             "clear": lambda: c.send_clear(),
             "estop": lambda: c.send_estop(),
             "cancel": lambda: c.send_cancel(tid),
-            "permit": lambda: c.send_permit(tid),
+            "permit": lambda: c.send_permit(tid, manual=True),
             "grip_open": lambda: c.send_grip_open(),
             "grip_close": lambda: c.send_grip_close(),
             "z_up": lambda: c.send_z_up(),
@@ -224,7 +196,7 @@ class CommDebug:
             "storage_step": lambda: c.send_storage_step(bool(body.get("ccw", True))),
             "storage_slot": lambda: c.send_storage_slot(slot),
             "poll": lambda: c.send_poll(),
-            "move": lambda: c.send_move(int(body.get("tid") or 0), x, y,
+            "move": lambda: c.send_move(int(body.get("tid") or 0), float(x), float(y),
                                         timeout_ms=int(body.get("timeout_ms") or 10000),
                                         wait_ack=False),
         }

@@ -657,12 +657,24 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                         "roi_test": result,
                     })
                     continue
-            finals.append((fused, hits))
+            finals.append((fused, hits, t["dets"]))
         # A4.1: 定稿后按置信度从高到低规划扫码 (预算整次 scan 共享、命中即停), 结果按原顺序写回
-        plan = self._qr_plan(ref, [d for d, _ in finals])
+        plan = self._qr_plan(ref, [d for d, _, _ in finals])
         targets: List[VisionTarget] = []
-        for i, (d, hits) in enumerate(finals):
+        for i, (d, hits, members) in enumerate(finals):
             tgt = self._build_target(ref, d, i + 1, refine=True, qr_override=plan[i])
+            if self.roi_test == "conservative" and tgt.auto_pick_allowed:
+                # A median box can hide a crossing. The latest image must also
+                # contain the candidate whose coordinates are being refined.
+                unsafe = any(not self._box_within_roi(member) for _, member in members)
+                absent = members[-1][0] != ref_idx
+                if unsafe or absent:
+                    reason = "tray_membership_uncertain" if unsafe else "tray_target_missing_in_reference"
+                    tgt.auto_pick_allowed = False
+                    tgt.auto_pick_reason = reason
+                    tgt.diagnostics["roi_test"].update(
+                        auto_pick_allowed=False, auto_pick_reason=reason, state="boundary_candidate",
+                    )
             tgt.hits = hits
             targets.append(tgt)
         return targets, ref

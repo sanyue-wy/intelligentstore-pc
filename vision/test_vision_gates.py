@@ -292,6 +292,7 @@ class ScanLimitFilterTest(_EnvGuard):
         svc = VisionService(MessageBus(), detector_factory=lambda cal: _FakeDetector(targets),
                             continuous_detect=False, config=cfg)
         self.addCleanup(svc.stop)
+        svc.calibrator.configure_tray({"enabled": False})
         svc.calibrator.robot_limits_mm = limits
         svc.calibrator.tray_margin_mm = None
         svc._grabber = _FakeGrabber(np.zeros((480, 640, 3), np.uint8))
@@ -385,8 +386,11 @@ class CommMoveLimitTest(_EnvGuard):
     def _dbg(self, limits):
         from webui.comm_debug import CommDebug
         cal = CoordinateCalibrator()
-        cal.robot_limits_mm = limits
-        cal.tray_margin_mm = None
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        cal.config_path = os.path.join(fixture.name, "calib.json")
+        with open(cal.config_path, "w", encoding="utf8") as fh:
+            json.dump({"robot_limits_mm": limits}, fh)
         client = _StubCommClient()
         return CommDebug(client=client, calibrator=cal), client
 
@@ -394,7 +398,7 @@ class CommMoveLimitTest(_EnvGuard):
         dbg, client = self._dbg({"x_min": 0.0, "x_max": 10.0, "y_min": 0.0, "y_max": 10.0})
         r = dbg.send({"cmd": "move", "tid": 0, "x": 900.0, "y": 900.0})
         self.assertFalse(r["ok"])
-        self.assertIn("越界", r["error"])
+        self.assertIn("超出", r["error"])
         self.assertEqual(client.moves, [], "越界坐标竟然发给了下位机!")
         self.assertEqual(r["limit"]["trigger"], L.TRIGGER_ROBOT)
 
@@ -404,11 +408,11 @@ class CommMoveLimitTest(_EnvGuard):
         self.assertTrue(r["ok"])
         self.assertEqual(client.moves, [(0, 5.0, 6.0)])
 
-    def test_unconfigured_limits_keep_baseline(self):
+    def test_unconfigured_limits_block_manual_move(self):
         dbg, client = self._dbg(None)
         r = dbg.send({"cmd": "move", "tid": 0, "x": 900.0, "y": 900.0})
-        self.assertTrue(r["ok"])
-        self.assertEqual(len(client.moves), 1)
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(client.moves), 0)
 
 
 # ---------------------------------------------------------------------------- A3: 指纹
@@ -605,7 +609,7 @@ class GateLevelMatrixTest(_EnvGuard):
         self.assertTrue(L.check_point(120.0, 50.0, limits=eff).ok)
         self.assertFalse(L.check_point(130.0, 50.0, limits=eff).ok)
 
-    def test_robot_limits_file_only_and_broken_env_falls_back(self):
+    def test_robot_limits_file_only_and_broken_env_blocks(self):
         """只文件 -> source=file 且不提 env; env 写坏 -> limits.py 忽略它, 回落文件。"""
         it = self._robot_limits_item(base_calib(
             robot_limits_mm={"x_min": 0, "x_max": 160, "y_min": 0, "y_max": 190}))
@@ -616,15 +620,15 @@ class GateLevelMatrixTest(_EnvGuard):
         os.environ["IS_ROBOT_LIMITS"] = "1,2"          # 不是 4 个数 -> 与 limits.py 一样当没设
         it2 = self._robot_limits_item(base_calib(
             robot_limits_mm={"x_min": 0, "x_max": 160, "y_min": 0, "y_max": 190}))
-        self.assertEqual(it2.detail["source"], "file")
+        self.assertIsNone(it2.detail["parsed"])
         self.assertIsNone(it2.detail["env_limits"])
-        self.assertFalse(it2.blocks)
+        self.assertEqual(it2.level, "warn")
 
         # 文件与 env 都没有 -> 这时才允许说"未配置", 且要写清两种来源都查了
         # (robot_limits 缺省级别 = warn/调试 warn/比赛 warn, 所以这里断言 warn 而不是 blocks)
         os.environ.pop("IS_ROBOT_LIMITS", None)
         it3 = self._robot_limits_item(base_calib(), race=True)
-        self.assertEqual(it3.level, "warn")
+        self.assertEqual(it3.level, "fail")
         self.assertIn("未配置", it3.text)
         self.assertIn("IS_ROBOT_LIMITS", it3.text)
         self.assertEqual(it3.detail["source"], "none")

@@ -2,7 +2,7 @@
 """
 视觉调试工具 (RDK X5 上直接运行, 无需显示器: 用笔记本浏览器打开网页即可)
 
-    python3 tools/vision_tool.py web                 # 网页调试台 http://<板子IP>:8090
+    python3 tools/vision_tool.py web                 # 网页调试台 http://127.0.0.1:8090
     python3 tools/vision_tool.py check               # 自检 + 实拍 3 次 scan, 打印每件结果
     python3 tools/vision_tool.py check --images DIR  # 对图片目录逐张识别 (PC/板子都可), 标注图存 /tmp/vision_check
     python3 tools/vision_tool.py capture --out dataset/raw --interval 1   # 采集训练/校准图片
@@ -31,6 +31,7 @@ import argparse
 import glob
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -223,10 +224,18 @@ def cmd_regress(args):
 
 # ============================================================================== web
 TOKEN_FILE = os.path.join(ROOT, "tools", ".web_token")
+MAX_JSON_BODY = 64 * 1024
+MAX_LOGIN_BODY = 4096
+
+
+class _RequestBodyError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def _web_token(args) -> str:
-    """网页口令: IS_WEB_TOKEN > tools/.web_token (首次生成 6 位数字并保存, 重启不变, 书签可用)。"""
+    """优先使用服务环境口令，其次使用仅操作员可读的本机文件。"""
     if getattr(args, "no_auth", False):
         return ""
     t = os.environ.get("IS_WEB_TOKEN", "").strip()
@@ -234,26 +243,24 @@ def _web_token(args) -> str:
         return t
     try:
         with open(TOKEN_FILE, "r", encoding="utf-8") as f:
+            if os.name == "posix" and os.fstat(f.fileno()).st_mode & 0o077:
+                raise PermissionError("口令文件权限应为 0600")
             t = f.read().strip()
-    except OSError:
-        t = ""
+    except FileNotFoundError:
+        t = secrets.token_urlsafe(32)
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(t + "\n")
     if not t:
-        import secrets
-        t = f"{secrets.randbelow(10 ** 6):06d}"
-        try:
-            with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-                f.write(t + "\n")
-            os.chmod(TOKEN_FILE, 0o600)
-        except OSError as e:
-            log.warning("口令文件写入失败 (%s), 本次口令仅在日志里", e)
+        raise ValueError("口令文件为空")
     return t
 
 
 LOGIN_HTML = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
 <title>视觉调试台 - 口令</title><body style="font-family:sans-serif;margin:3em">
-<h3>视觉调试台</h3><p>输入口令（启动日志里打印的 6 位数字，也保存在板子上 tools/.web_token）。</p>
-<form onsubmit="location='/?t='+encodeURIComponent(document.getElementById('t').value);return false">
-<input id=t autofocus inputmode=numeric style="font-size:1.4em;width:8em"> <button style="font-size:1.2em">进入</button></form>"""
+<h3>视觉调试台</h3><p>通过受控板端终端读取 tools/.web_token，或向部署操作员获取已配置的口令。</p>
+<form method="post" action="/login">
+<label>口令 <input name="token" type="password" autofocus required></label> <button>进入</button></form>"""
 
 
 HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>智能分拣调试台 · 视觉</title><link rel="stylesheet" href="/static/app.css">
@@ -505,16 +512,23 @@ def cmd_web(args):
         print("比赛程序正在运行 (比赛模式下不允许网页调试台, 避免遥控嫌疑, 也会抢相机/串口)。\n"
               "需要调试请先在执行页停止或 ./is.sh race off; 强制启动加 --force")
         sys.exit(2)
+    if args.no_auth and args.host != "127.0.0.1":
+        raise SystemExit("--no-auth 仅允许监听 127.0.0.1")
+    try:
+        token = _web_token(args)
+    except (OSError, ValueError):
+        raise SystemExit("无法加载或创建调试台口令，请检查 tools/.web_token 与其权限 (0600)") from None
+    session = secrets.token_urlsafe(32) if token else ""
     svc = build_service(args, continuous=True)
     calib_pts = []
     color_samples = []
     arm = {"client": None, "task": 200, "lock": threading.Lock()}
-    token = _web_token(args)
     from UI.run_report import RUNS_DIR, list_runs
     if args.arm:
         try:
             from communication import create_comm_client
             c = create_comm_client()
+            c.motion_calib_path = svc.calibrator.config_path
             if c.connect(None):
                 arm["client"] = c
                 log.info("已连接下位机: 标定时自动读取机械臂坐标, 可用「点哪去哪」")
@@ -536,6 +550,7 @@ def cmd_web(args):
         from communication import create_comm_client as _mk_client
         try:
             _shared_client = _mk_client()
+            _shared_client.motion_calib_path = svc.calibrator.config_path
         except Exception:
             _shared_client = None
         # A2: 把 calibrator 交给 /comm 页, MOVE 才能在发送前用 vision/limits.py 的同一检查函数拦越界
@@ -1065,6 +1080,8 @@ def cmd_web(args):
             if handler.command == 'POST':
                 _webui_settings._require_write()
             handler._json(fn())
+        except _RequestBodyError:
+            raise
         except (ValueError, KeyError, TypeError) as e:
             handler._json({"ok": False, "error": "参数错误: %s" % e}, 400)
         except Exception as e:
@@ -1088,36 +1105,64 @@ def cmd_web(args):
             except Exception:
                 self._send(json.dumps(obj, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8", code)
 
+        def _read_body(self, limit):
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+                raise _RequestBodyError(400, "不支持此请求体传输格式")
+            raw = lengths[0].strip() if lengths else "0"
+            if not raw.isascii() or not raw.isdecimal():
+                raise _RequestBodyError(400, "Content-Length 无效")
+            raw = raw.lstrip("0") or "0"
+            ceiling = str(limit)
+            if len(raw) > len(ceiling) or (len(raw) == len(ceiling) and raw > ceiling):
+                raise _RequestBodyError(413, "请求体超过接口上限")
+            n = int(raw)
+            data = self.rfile.read(n) if n else b""
+            if len(data) != n:
+                raise _RequestBodyError(400, "请求体不完整")
+            return data
+
         def _body(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            b = json.loads(self.rfile.read(n) or b"{}") if n else {}
-            if not isinstance(b, dict):
-                raise ValueError("请求体必须是 JSON 对象")
-            return b
+            try:
+                body = json.loads(self._read_body(MAX_JSON_BODY) or b"{}")
+            except _RequestBodyError:
+                raise
+            except (ValueError, RecursionError):
+                raise _RequestBodyError(400, "请求体不是有效 JSON") from None
+            if not isinstance(body, dict):
+                raise _RequestBodyError(400, "请求体必须是 JSON 对象")
+            return body
 
         def _authed(self) -> bool:
-            if not token:
-                return True
-            if self.headers.get("X-Token", "") == token:
+            if not token or secrets.compare_digest(self.headers.get("X-Token", "").encode(), token.encode()):
                 return True
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
-                if k == "is_token" and v == token:
+                if k == "is_session" and secrets.compare_digest(v.encode(), session.encode()):
                     return True
             return False
 
-        def _guard(self, fn):
-            """口令校验 + 异常兜底: 非法参数回 400, 内部错误回 500, 不让一个坏请求拖垮调试台。"""
+        def _login(self):
+            if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                raise _RequestBodyError(415, "请使用登录表单")
+            body = parse_qs(self._read_body(MAX_LOGIN_BODY).decode("utf-8"))
+            if not secrets.compare_digest(body.get("token", [""])[0].encode(), token.encode()):
+                self.send_error(401, "Invalid credentials")
+                return
+            self.send_response(303)
+            self.send_header("Set-Cookie", f"is_session={session}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _guard(self, fn, *, login=False):
             try:
+                if login and token:
+                    self._login()
+                    return
                 if not self._authed():
-                    u = urlparse(self.path)
-                    q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                    if u.path == "/" and q.get("t") == token:
-                        self.send_response(302)
-                        self.send_header("Set-Cookie", f"is_token={token}; Path=/; Max-Age=2592000; SameSite=Strict")
-                        self.send_header("Location", "/")
-                        self.end_headers()
-                    elif u.path == "/":
+                    if self.command == "GET" and urlparse(self.path).path == "/":
                         self._send(LOGIN_HTML.encode(), "text/html; charset=utf-8", 401)
                     else:
                         self._json({"ok": False, "error": "需要口令 (先打开首页输入)"}, 401)
@@ -1125,12 +1170,15 @@ def cmd_web(args):
                 fn()
             except (BrokenPipeError, ConnectionResetError):
                 pass
-            except (ValueError, KeyError, TypeError) as e:
-                log.warning("网页请求 %s 参数错误: %s", self.path, e)
-                self._safe_json({"ok": False, "error": f"参数错误: {e}"}, 400)
+            except _RequestBodyError as e:
+                self.close_connection = True
+                self._safe_json({"ok": False, "error": str(e)}, e.code)
+            except (ValueError, KeyError, TypeError):
+                log.warning("网页请求参数错误")
+                self._safe_json({"ok": False, "error": "参数错误"}, 400)
             except Exception as e:
-                log.exception("网页请求 %s 处理异常", self.path)
-                self._safe_json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
+                log.error("网页请求处理异常 (%s)", type(e).__name__)
+                self._safe_json({"ok": False, "error": "内部错误"}, 500)
 
         def _safe_json(self, obj, code):
             try:
@@ -1142,7 +1190,7 @@ def cmd_web(args):
             self._guard(self._get)
 
         def do_POST(self):
-            self._guard(self._post)
+            self._guard(self._post, login=self.path == "/login")
 
         def _get(self):
             u = urlparse(self.path)
@@ -1349,7 +1397,7 @@ def cmd_web(args):
                 self._json({"ok": True, "roi": pts})
             elif u == "/api/goto":
                 b = self._body()
-                self._json(goto(b.get("u", 0), b.get("v", 0), b.get("h", 0)))
+                self._json(goto(b["u"], b["v"], b.get("h", 0)))
             elif u == "/api/camera":
                 self._json(camera_set(self._body()))
             elif u == "/api/wb":
@@ -1495,12 +1543,11 @@ def cmd_web(args):
                 self.send_error(404)
 
     srv = ThreadingHTTPServer((args.host, args.port), H)
-    log.info("网页调试台: http://<本机IP>:%d  (Ctrl+C 退出)", args.port)
+    log.info("网页调试台监听 %s:%d (Ctrl+C 退出)", args.host, args.port)
     if token:
-        log.info("网页口令: %s   (首次打开输入一次, 浏览器记住 30 天; 或直接打开 http://<本机IP>:%d/?t=%s)",
-                 token, args.port, token)
+        log.info("在登录页输入口令。请通过受控本机渠道获取口令。")
     else:
-        log.warning("网页调试台未设口令 (--no-auth): 同网段任何设备都能操作, 包括 --arm 下移动机械臂")
+        log.warning("网页调试台使用回环免口令模式 (--no-auth)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -1569,9 +1616,9 @@ def main():
         p.add_argument("--backend", default="", help="yolo|hsv_color")
         if name == "web":
             p.add_argument("--port", type=int, default=8090)
-            p.add_argument("--host", default=os.environ.get("IS_WEB_HOST", "0.0.0.0"),
-                           help="监听地址; 笔记本浏览器访问需要 0.0.0.0, 只在板上看用 127.0.0.1")
-            p.add_argument("--no-auth", action="store_true", help="关闭网页口令 (不建议)")
+            p.add_argument("--host", default=os.environ.get("IS_WEB_HOST") or "127.0.0.1",
+                           help="监听地址 (默认 127.0.0.1)，远程调试时可显式配置可信网卡地址")
+            p.add_argument("--no-auth", action="store_true", help="关闭网页口令 (仅限 127.0.0.1)")
             p.add_argument("--arm", action="store_true", help="连接下位机, 标定时自动读取机械臂坐标")
             p.add_argument("--snap-dir", default="tools/calib_images")
             p.add_argument("--cam-height", type=float, default=0, help="镜头到托盘面高度 mm (视差校正)")

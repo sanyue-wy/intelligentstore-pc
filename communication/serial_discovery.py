@@ -327,6 +327,7 @@ def open_serial(device: str, baudrate: int = 115200, timeout: float = 0.05):
             parity=serial.PARITY_NONE,
             stopbits=serial.STOPBITS_ONE,
             timeout=timeout,
+            write_timeout=0.2,
         )
         try:
             s.reset_input_buffer()

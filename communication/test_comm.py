@@ -3,6 +3,10 @@
 严格遵循 HOST_COMM_GUIDE.md 规范
 """
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import patch
+import os
 import unittest
 import time
 import struct
@@ -14,7 +18,7 @@ from communication.protocol import (
     build_cancel_cmd, build_grip_cmd, build_poll_cmd, StreamFramer
 )
 from communication.client import (
-    IntelligentSortingClient, IntelligentSortingHost, SortingTaskResult
+    AutoPickAuthorization, IntelligentSortingClient, IntelligentSortingHost, SortingTaskResult
 )
 from communication.mock_device import MockSTM32
 
@@ -127,6 +131,9 @@ class TestProtocol(unittest.TestCase):
 class TestClientWithMock(unittest.TestCase):
 
     def setUp(self):
+        env = patch.dict(os.environ, {"IS_ROBOT_LIMITS": "0,100,0,100"})
+        env.start()
+        self.addCleanup(env.stop)
         self.client = IntelligentSortingClient()
         self.client.connect_mock()
 
@@ -168,6 +175,10 @@ class TestClientWithMock(unittest.TestCase):
         self.assertFalse(st.is_estop)
         self.assertEqual(st.state, SysState.IDLE)
 
+    @contextmanager
+    def auto_pick_write_guard(self, target):
+        yield True, ""
+
     def test_automated_sorting_workflow(self):
         time.sleep(0.1)
         progresses = []
@@ -179,7 +190,8 @@ class TestClientWithMock(unittest.TestCase):
             target_x_mm=30.0,
             target_y_mm=15.0,
             timeout_s=10.0,
-            progress_callback=on_prog
+            progress_callback=on_prog,
+            auto_pick=AutoPickAuthorization(self, SimpleNamespace(x_mm=30, y_mm=15)),
         )
         self.assertTrue(res.success)
         self.assertGreater(len(progresses), 0)
@@ -195,7 +207,8 @@ class TestClientWithMock(unittest.TestCase):
             task_id=202,
             target_x_mm=25.0,
             target_y_mm=10.0,
-            timeout_s=10.0
+            timeout_s=10.0,
+            auto_pick=AutoPickAuthorization(self, SimpleNamespace(x_mm=25, y_mm=10)),
         )
         self.assertFalse(res.success)
         self.assertTrue(res.is_grip_fail)

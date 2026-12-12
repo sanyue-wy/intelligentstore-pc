@@ -14,9 +14,10 @@
   "cosine_min (IS_COSINE_MIN): 所有输出余弦相似度的下限, 低于它就默认不部署 (原为只警告), 默认 0.99。",
   "consistency_min (IS_CONSISTENCY_MIN): BPU 与 ONNX 一致率 hit/tot 的下限, 低于它默认不部署 (原为写死 0.85), 默认 0.85。",
   "hard_cases_dir: 难例图片目录 (每类一个子目录, 子目录名=类别名), 有就优先用作校准图并尽量每类覆盖, 默认 dataset/hard_cases。",
-  "regression_dir: 回归图片目录 (每类一个子目录), 有就测类别正确率并写进模型旁的 .json, 默认 dataset/regression。",
-  "两个目录都不存在时行为与原来完全一致 (不影响转换, 只是不做这两项)。",
-  "--force 会绕过 cosine_min / consistency_min 门禁 (强制部署), 但 .bin 装不上时仍旧不部署。"
+  "regression_dir: 独立验收图目录 (YOLO 框标注)，默认 dataset/regression。按采集批次与训练图和量化校准图区隔。",
+  "候选板端验证和发布要求至少 20 张含目标框的图片，precision ≥ 0.90、recall ≥ 0.90、mean IoU ≥ 0.50。仅类别标签或缺少回归集无法通过；明确标注的空托盘计入误检评估，但不计入带框张数。",
+  "没有上述目录仍可尝试转换；旧转换报告中的分类正确率不等同于候选板端回归验收。",
+  "--force 仅可绕过 cosine_min / consistency_min，不可绕过 .bin 加载或候选回归门禁。"
  ],
  "remote": "19149@192.168.1.17",
  "remote_type": "windows",

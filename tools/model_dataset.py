@@ -9,6 +9,10 @@ import cv2
 from tools import convert_model as cm, model_candidates as store
 
 
+# Version 2 counts only images with annotated objects toward box_images.
+REGRESSION_SCHEMA_VERSION = 2
+
+
 def dataset_dir(kind):
     if kind not in ('regression', 'hard_cases'):
         raise store.CandidateError(400, '数据集类型无效')
@@ -101,31 +105,53 @@ def compare(expected, detected, iou_threshold=0.5):
 def evaluate_regression(engine, directory, names, iou_threshold=0.5):
     """Score class and box detections against labeled regression images."""
     directory = Path(directory)
+    names = tuple(names)
     files = images(directory)
-    result = {'status': 'no_dataset' if not files else 'no_box_labels',
-              'images': 0, 'labeled_images': 0, 'box_images': 0,
+    per_class = {}
+
+    def counts(name):
+        return per_class.setdefault(name, {'box_images': 0, 'targets': 0, 'tp': 0, 'fp': 0, 'fn': 0})
+
+    for name in names:
+        counts(name)
+    failed_samples = []
+    result = {'schema_version': REGRESSION_SCHEMA_VERSION,
+              'status': 'no_dataset' if not files else 'no_box_labels',
+              'images': 0, 'labeled_images': 0, 'box_images': 0, 'negative_images': 0,
               'class_only_images': 0, 'skipped': 0, 'matched': 0,
               'false_positives': 0, 'false_negatives': 0,
-              'precision': None, 'recall': None, 'f1': None, 'mean_iou': None}
-    if not files:
-        return result
-
+              'precision': None, 'recall': None, 'f1': None, 'mean_iou': None,
+              'per_class': per_class, 'missing_classes': list(names),
+              'failed_samples': failed_samples}
     true_positives = false_positives = false_negatives = 0
     iou_total = 0.0
     for path in files:
         store.require_write()
+        sample = path.relative_to(directory).as_posix()
         expected = targets(path, names)
         frame = cv2.imread(str(path))
         if expected is None or frame is None:
             result['skipped'] += 1
+            reason = 'unreadable_image' if frame is None else 'missing_labels'
+            failed_samples.append({'sample': sample, 'reason': reason})
             continue
         result['labeled_images'] += 1
         if not all('box' in row for row in expected):
             result['class_only_images'] += 1
+            failed_samples.append({'sample': sample, 'reason': 'class_only_labels'})
             continue
 
-        result['box_images'] += 1
+        # Empty annotation files are negative samples. Their detections count as
+        # false positives, but the samples cannot satisfy the boxed-image minimum.
+        result['box_images' if expected else 'negative_images'] += 1
+        for name, sample_targets in Counter(row['name'] for row in expected).items():
+            stats = counts(name)
+            stats['box_images'] += 1
+            stats['targets'] += sample_targets
+            stats['fn'] += sample_targets
         detected = detection_rows(frame, engine.infer(frame))
+        for row in detected:
+            counts(row['name'])['fp'] += 1
         pairs = sorted(
             ((box_iou(old['box'], new['box']), i, j)
              for i, old in enumerate(expected)
@@ -143,15 +169,25 @@ def evaluate_regression(engine, directory, names, iou_threshold=0.5):
             if expected[i]['name'] == detected[j]['name']:
                 image_hits += 1
                 iou_total += iou
+                stats = per_class[expected[i]['name']]
+                stats['tp'] += 1
+                stats['fp'] -= 1
+                stats['fn'] -= 1
 
+        fp = len(detected) - image_hits
+        fn = len(expected) - image_hits
         true_positives += image_hits
-        false_positives += len(detected) - image_hits
-        false_negatives += len(expected) - image_hits
+        false_positives += fp
+        false_negatives += fn
+        if fp or fn:
+            failed_samples.append({'sample': sample, 'reason': 'detection_mismatch', 'fp': fp, 'fn': fn})
 
+    scored_images = result['box_images'] + result['negative_images']
     result.update(matched=true_positives,
                   false_positives=false_positives,
                   false_negatives=false_negatives,
-                  images=result['box_images'])
+                  images=scored_images,
+                  missing_classes=[name for name in names if not per_class[name]['targets']])
     if result['box_images']:
         precision_denominator = true_positives + false_positives
         recall_denominator = true_positives + false_negatives

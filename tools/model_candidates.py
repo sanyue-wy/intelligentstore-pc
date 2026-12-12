@@ -373,11 +373,13 @@ def promote_candidate(cand_dir, *, models_dir=None, classes_json=None, force=Fal
                 or state.get('validated_report_sha') != digest(cand / 'report.json')):
             raise CandidateError(409, '候选内容已变更或缺少实测记录，请重新审批和验证')
         from tools import convert_model as cm
-        from tools.model_dataset import regression_failure, regression_passes
+        from tools.model_dataset import REGRESSION_SCHEMA_VERSION, regression_failure, regression_passes
         gate = cm.load_gate_cfg()
         regression = report.get('regression')
         if not regression_passes(regression, gate):
             raise CandidateError(409, regression_failure(regression, gate))
+        if regression.get('schema_version') != REGRESSION_SCHEMA_VERSION:
+            raise CandidateError(409, '回归报告版本已变更，请重新运行板端验证')
         backup = _backup(models, classes)
         with tempfile.TemporaryDirectory(dir=models / 'old') as t:
             active = Path(t) / ACTIVE

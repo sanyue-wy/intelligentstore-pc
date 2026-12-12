@@ -22,6 +22,8 @@ import os
 import queue
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,6 +56,7 @@ def _limits():
 
 class VisionService(VisionServiceBase):
 
+    PICK_PROOF_MAX_AGE_S = 2.0
     TRAY_EVENT_HOLD_S = 30.0   # 托盘位移事件在自检里保留的秒数
 
     def __init__(self, bus: Optional[MessageBus] = None, detector_factory=None,
@@ -63,6 +66,9 @@ class VisionService(VisionServiceBase):
         self.bus = bus
         self.cfg = config or load_vision_config()
         self.calibrator = CoordinateCalibrator()
+        self._pick_issuer = uuid.uuid4().hex
+        self._pick_epoch = 0
+        self._last_tray_packet = None
         self.detector = self._make_detector(detector_factory)
         if hasattr(self.detector, "set_tray_test"):
             self.detector.set_tray_test(self._test_tray_point, self._tray_test_unavailable)
@@ -181,6 +187,7 @@ class VisionService(VisionServiceBase):
             cfg["type"] = "synthetic"
         elif cfg.get("type") == "uvc" and device_id not in (0, "0", None):
             cfg["device"] = device_id
+        self._revoke_pick("tray_camera_changed")
         self._cam_cfg = cfg
         if was:
             self.start()
@@ -190,6 +197,7 @@ class VisionService(VisionServiceBase):
         was = self._running
         if was:
             self.stop()
+        self._revoke_pick("tray_camera_changed")
         self._cam_cfg.update(overrides)
         if was:
             self.start()
@@ -200,6 +208,7 @@ class VisionService(VisionServiceBase):
         self._enforce_gates()          # A3: 比赛模式 + fail 级门禁 -> 抛异常拒绝启动 (无锁放行)
         cfg = dict(self._cam_cfg)
         self._grabber = FrameGrabber(lambda: create_camera(cfg), stale_s=float(cfg.get("stale_s", 2.0)))
+        self._grabber.observation_lock = self.calibrator.tray_authorization_lock
         self._grabber.on_open = lambda cam: apply_controls(cam, cfg)
         self._stop.clear()
         self._running = True
@@ -213,7 +222,9 @@ class VisionService(VisionServiceBase):
             self._rec_thread.start()
 
     def stop(self):
-        self._running = False
+        with self.calibrator.tray_authorization_lock:
+            self._running = False
+            self._revoke_pick("tray_camera_stopped")
         self._stop.set()
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
@@ -261,12 +272,77 @@ class VisionService(VisionServiceBase):
             return []
         return self._grabber.fresh_frames(n, timeout_s, skip=skip)
 
+    def _revoke_pick(self, reason: str):
+        cal = self.calibrator
+        with cal.tray_authorization_lock:
+            self._pick_epoch += 1
+            self._last_tray_packet = None
+            cal.invalidate_tray_authorization(reason)
+            return self._pick_epoch
+
+    def _check_pick(self, target):
+        if getattr(target, "auto_pick_allowed", False) is not True:
+            return False, getattr(target, "auto_pick_reason", "") or "vision_target_pending"
+        cal = self.calibrator
+        proof = (target.diagnostics or {}).get("tray_authorization")
+        if not isinstance(proof, dict) or proof.get("issuer") != self._pick_issuer:
+            return False, "tray_authorization_missing"
+        grabber = self._grabber
+        if not self._running or grabber is None:
+            return False, "tray_camera_stopped"
+        if (proof.get("epoch") != self._pick_epoch or
+                proof.get("revision") != cal.tray_authorization_revision):
+            return False, cal.tray_status.get("authorization_reason") or "tray_authorization_revoked"
+        now = time.monotonic()
+        current = self._last_tray_packet
+        if (not cal.tray_status.get("verified") or current is None or
+                current[1] != grabber.observation_generation or
+                proof.get("camera_generation") != current[1] or
+                not grabber.observation_time or now - grabber.observation_time >= grabber.stale_s):
+            return False, cal.tray_status.get("authorization_reason") or "tray_observation_lost"
+        deadline = proof.get("deadline")
+        if not isinstance(deadline, (int, float)) or not now < deadline or now - current[0] >= self.PICK_PROOF_MAX_AGE_S:
+            return False, "tray_authorization_expired"
+        return True, ""
+
+    def validate_auto_pick(self, target) -> Tuple[bool, str]:
+        with self.calibrator.tray_authorization_lock:
+            return self._check_pick(target)
+
+    @contextmanager
+    def auto_pick_write_guard(self, target):
+        """Hold across the transport write only. ACK/settle/stop use their own paths."""
+        with self.calibrator.tray_authorization_lock:
+            yield self._check_pick(target)
+
+    def _stamp_pick(self, targets, evidence, reason):
+        cal = self.calibrator
+        with cal.tray_authorization_lock:
+            for target in targets:
+                if not target.diagnostics:
+                    target.diagnostics = {}
+                target.diagnostics.pop("tray_authorization", None)
+                if evidence is None or evidence["revision"] != cal.tray_authorization_revision:
+                    # Keep explicit edge/fallback causes; an unavailable polygon inherits its cause.
+                    if target.auto_pick_allowed or target.auto_pick_reason in ("", "roi_unavailable"):
+                        target.auto_pick_reason = reason or cal.tray_status.get("authorization_reason") or "tray_authorization_revoked"
+                    target.auto_pick_allowed = False
+                    continue
+                if target.auto_pick_allowed is True:
+                    target.diagnostics["tray_authorization"] = dict(evidence)
+                    ok, failure = self._check_pick(target)
+                    if not ok:
+                        target.auto_pick_allowed = False
+                        target.auto_pick_reason = failure
+                        target.diagnostics.pop("tray_authorization", None)
+
     def detect_now(self, frame: np.ndarray) -> List[VisionTarget]:
         try:
             with self._detect_lock:
-                self._update_tray([frame], force=False)
+                _, reason = self._update_tray([frame], force=False)
                 targets = self.detector.detect(frame)
                 self._guard_backend_targets(targets)
+                self._stamp_pick(targets, None, reason or "tray_frame_provenance_missing")
                 return targets
         except Exception:
             logger.exception("detect_now 异常")
@@ -274,7 +350,7 @@ class VisionService(VisionServiceBase):
 
     def _guard_backend_targets(self, targets):
         """HSV 等只返回质心的后端无法证明检测框在托盘内。"""
-        if self.cfg.detect.get("roi_test") != "conservative":
+        if not self.calibrator.tray_mode and self.cfg.detect.get("roi_test") != "conservative":
             return
         for target in targets:
             if (target.diagnostics or {}).get("roi_test", {}).get("mode") != "conservative":
@@ -293,7 +369,16 @@ class VisionService(VisionServiceBase):
         n = int(n_frames or sc.get("frames", 5))
         skip = int(sc.get("skip_frames", 1) if skip_frames is None else skip_frames)
         t0 = time.perf_counter()
-        frames = self.get_fresh_frames(n, timeout_s=float(sc.get("timeout_s", 3.0)), skip=skip)
+        scan_epoch = self._revoke_pick("tray_new_scan")
+        grabber = self._grabber
+        timeout = float(sc.get("timeout_s", 3.0))
+        capture = getattr(grabber, "fresh_observations", None)
+        if capture is None:
+            frames = self.get_fresh_frames(n, timeout_s=timeout, skip=skip)
+            packets = []
+        else:
+            packets = capture(n, timeout_s=timeout, skip=skip)
+            frames = [r[0] for r in packets]
         t1 = time.perf_counter()
         if not frames:
             msg = self._grabber.last_error if self._grabber else "视觉服务未启动"
@@ -306,7 +391,8 @@ class VisionService(VisionServiceBase):
         det_rejects: List[Dict[str, Any]] = []
         try:
             with self._detect_lock:
-                self._update_tray(frames)
+                evidence, reason = self._update_tray(frames, packets=packets, grabber=grabber,
+                                                      scan_epoch=scan_epoch)
                 det = self.detector
                 if hasattr(det, "detect_multi"):
                     targets, ref = det.detect_multi(frames, match_px=float(sc.get("match_px", 25)),
@@ -315,6 +401,8 @@ class VisionService(VisionServiceBase):
                     ref = frames[-1]
                     targets = det.detect(ref)
                 self._guard_backend_targets(targets)
+                if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
+                    self._stamp_pick(targets, evidence, reason)
                 det_rejects = list(getattr(det, "det_rejects", []) or [])
                 n_conf = self._arbitrate_colors(targets)     # A1: 颜色冲突仲裁 (先于绘制, 画面才能标出)
                 ann = det.annotate(ref, targets) if ref is not None else None
@@ -350,6 +438,8 @@ class VisionService(VisionServiceBase):
                     len(frames), len(kept), (t1 - t0) * 1e3, (t2 - t1) * 1e3,
                     self.last_scan["rejected"] or "")
         try:
+            if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
+                kept = [t for t in kept if self.validate_auto_pick(t)[0]]
             self.bus.publish(TOPIC_VISION_TARGET, list(kept), sender="vision")
         except Exception:
             pass
@@ -649,10 +739,10 @@ class VisionService(VisionServiceBase):
         checked = False
         while not self._stop.is_set():
             g = self._grabber
-            r = g.wait_frame(seq, 0.5) if g else None
+            r = g.wait_observation(seq, 0.5) if g else None
             now = time.time()
             if r is not None:
-                frame, seq = r
+                frame, seq = r[:2]
                 if not checked:
                     checked = True
                     try:
@@ -661,10 +751,12 @@ class VisionService(VisionServiceBase):
                         logger.exception("自检异常")
                 if self.continuous_detect and self._detect_lock.acquire(blocking=False):
                     try:
-                        self._update_tray([frame], force=False)
+                        evidence, reason = self._update_tray([frame], force=False, packets=[r], grabber=g)
                         det = self.detector
                         targets = det.detect_fast(frame) if hasattr(det, "detect_fast") else det.detect(frame)
                         self._guard_backend_targets(targets)
+                        if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
+                            self._stamp_pick(targets, evidence, reason)
                         ann = det.annotate(frame, targets)
                     except Exception:
                         logger.exception("预览识别异常")
@@ -675,6 +767,8 @@ class VisionService(VisionServiceBase):
                         self._latest_targets, self._latest_annotated = targets, ann
                     n_win += 1
                     actionable = [t for t in targets if getattr(t, "auto_pick_allowed", True)]
+                    if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
+                        actionable = [t for t in actionable if self.validate_auto_pick(t)[0]]
                     if actionable:
                         try:
                             self.bus.publish(TOPIC_VISION_TARGET, actionable[0], sender="vision")
@@ -687,7 +781,8 @@ class VisionService(VisionServiceBase):
                 last_hb = now
                 self._heartbeat()
 
-    def _update_tray(self, frames, force: bool = True):
+    def _update_tray(self, frames, force: bool = True, *, packets=(), grabber=None,
+                     scan_epoch=None):
         """托盘模式: 用新帧刷新托盘定位; 未手动设 ROI 时把托盘内框设为 ROI。调用方持有 _detect_lock。"""
         cal = self.calibrator
         set_live_roi = getattr(self.detector, "set_live_tray_roi", None)
@@ -698,14 +793,23 @@ class VisionService(VisionServiceBase):
             if getattr(self.detector, "_infer_mask_poly", None) is not None \
                     and hasattr(self.detector, "set_infer_mask_poly"):
                 self.detector.set_infer_mask_poly([])
-            return
+            return None, "tray_mode_disabled"
         if not frames:
-            return
+            self._revoke_pick("tray_observation_missing")
+            return None, "tray_observation_missing"
         try:
-            todo = frames if not cal.tray_tracker.locked_live else frames[-1:]
-            before = None if cal.tray_H is None else cal.tray_H.copy()
-            for f in todo:
-                cal.update_tray(f, force=force)
+            epoch = self._pick_epoch if scan_epoch is None else scan_epoch
+            reason = ""
+            with cal._lock:
+                revision = cal.tray_authorization_revision
+                before = None if cal.tray_H is None else cal.tray_H.copy()
+                for f in frames:
+                    st = cal.update_tray(f, force=force)
+                    if not st.get("verified"):
+                        reason = reason or st.get("authorization_reason") or "tray_observation_unverified"
+                if len(frames) > 1 and revision != cal.tray_authorization_revision:
+                    reason = reason or "tray_mapping_changed_during_scan"
+                revision = cal.tray_authorization_revision
             ev = cal.tray_status.pop("event", "")
             if ev:
                 # 只保留最新一条 (文字带位移数值, 追加到 warnings 会去重失效、自检永远不过)
@@ -713,8 +817,7 @@ class VisionService(VisionServiceBase):
                 logger.warning("视觉: %s", ev)
             if set_live_roi is not None and self.cfg.detect.get("roi_test") == "conservative":
                 with cal._lock:
-                    if (cal.tray_mode and cal.tray_H is not None and cal.tray_status.get("ok")
-                            and cal.tray_status.get("live")):
+                    if not reason and cal.tray_status.get("verified"):
                         set_live_roi(cal.tray_roi_px(expand=False))
             changed = cal.tray_H is not None and (before is None or not np.allclose(before, cal.tray_H))
             if changed and cal.tray_cfg.get("auto_roi", True) and not self.cfg.detect.get("roi") \
@@ -727,8 +830,26 @@ class VisionService(VisionServiceBase):
             stale = has_mask and (cal.tray_H is None or cal.tray_pose is None)
             if changed or stale or not has_mask:
                 self._refresh_infer_mask()
+            with cal.tray_authorization_lock:
+                if not packets or len(packets) != len(frames) or grabber is not self._grabber:
+                    return None, reason or "tray_frame_provenance_missing"
+                if epoch != self._pick_epoch or revision != cal.tray_authorization_revision:
+                    return None, reason or "tray_authorization_revoked"
+                generation = grabber.observation_generation
+                if not self._running or any(r[3] != generation for r in packets):
+                    return None, reason or "tray_camera_changed"
+                if cal.tray_status.get("verified"):
+                    self._last_tray_packet = (packets[-1][2], generation)
+                if reason:
+                    return None, reason
+                # The oldest retained frame defines the expiry of a fused target.
+                return {"issuer": self._pick_issuer, "epoch": epoch, "revision": revision,
+                        "camera_generation": generation,
+                        "deadline": packets[0][2] + self.PICK_PROOF_MAX_AGE_S}, ""
         except Exception:
+            self._revoke_pick("tray_observation_error")
             logger.exception("托盘定位异常")
+            return None, "tray_observation_error"
 
     def _refresh_infer_mask(self):
         """把托盘几何投影成推理掩膜多边形, 单独注入 detector (不动中心点判定 self.roi)。"""

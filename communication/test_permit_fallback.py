@@ -74,6 +74,7 @@ class _FakeClient(object):
     def send_permit(self, *a, **k):
         self.permit = True
         self.permit_calls.append(a)
+        return True
 
 
 class PermitFallbackTest(unittest.TestCase):
@@ -98,7 +99,7 @@ class PermitFallbackTest(unittest.TestCase):
     def _exec(self, client, target, timeout_s):
         return IntelligentSortingClient.execute_sorting_task_ex(
             client, task_id=1, target_x_mm=float(target[0]), target_y_mm=float(target[1]),
-            timeout_s=timeout_s, permit_delay_s=0.0)
+            timeout_s=timeout_s, permit_delay_s=0.0, auto_pick=object())
 
     def test_1_fallback_sends_permit(self):
         os.environ["PERMIT_FALLBACK"] = "1"

@@ -26,7 +26,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -46,7 +48,7 @@ def _num(v: Any) -> Optional[float]:
         return None
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return f if f == f and abs(f) != float("inf") else None   # nan/inf 不收
 
@@ -102,9 +104,8 @@ def limits_from_config(cfg: Optional[Dict[str, Any]], env: Optional[Dict[str, st
     """
     env = os.environ if env is None else env
     cfg = cfg or {}
-    lim = limits_from_env(env) or parse_limits(cfg.get("robot_limits_mm"))
-    if parse_limits(cfg.get("robot_limits_mm")) is not None and limits_from_env(env) is not None:
-        logger.info("限位: 环境变量 IS_ROBOT_LIMITS 覆盖 calib_config.json 的 robot_limits_mm")
+    lim = (limits_from_env(env) if "IS_ROBOT_LIMITS" in env
+           else parse_limits(cfg.get("robot_limits_mm")))
     if env.get("IS_TRAY_MARGIN_MM"):
         margin = _num(env["IS_TRAY_MARGIN_MM"])
     else:
@@ -115,6 +116,20 @@ def limits_from_config(cfg: Optional[Dict[str, Any]], env: Optional[Dict[str, st
         logger.warning("tray_margin_action=%r 不认识 (只支持 warn|drop), 按 warn", action)
         action = "warn"
     return lim, margin, action
+
+
+def load_motion_limits(config_path=None):
+    """Read the current effective XY limits. A malformed override or file fails closed."""
+    if "IS_ROBOT_LIMITS" in os.environ:
+        return limits_from_env()
+    path = config_path or os.environ.get("IS_CALIB_CONFIG") or Path(__file__).with_name("calib_config.json")
+    try:
+        with open(path, encoding="utf-8") as stream:
+            cfg = json.load(stream)
+    except (OSError, ValueError) as exc:
+        logger.warning("无法读取机械臂限位配置 %s: %s", path, exc)
+        return None
+    return limits_from_config(cfg)[0] if isinstance(cfg, dict) else None
 
 
 # ---------------------------------------------------------------------------- 判定
@@ -150,7 +165,7 @@ def _fmt(v) -> str:
         return "?"
     try:
         return ",".join("%.1f" % float(x) for x in v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return str(v)
 
 
@@ -161,7 +176,7 @@ def check_point(x_mm: Any, y_mm: Any,
                 tray_xy: Optional[Sequence[float]] = None,
                 pixel_uv: Optional[Sequence[float]] = None,
                 tray_size: Optional[Sequence[float]] = None,
-                source: str = "") -> LimitVerdict:
+                source: str = "", *, require_limits: bool = False) -> LimitVerdict:
     """
     唯一检查函数: 判断机械臂坐标 (x_mm, y_mm) 能不能发出去。
 
@@ -178,6 +193,7 @@ def check_point(x_mm: Any, y_mm: Any,
     返回 LimitVerdict: ok=False 就一定不要发送。
     边界是**闭区间** (x_min <= x <= x_max 放行)。
     """
+    limits = parse_limits(limits)
     x, y = _num(x_mm), _num(y_mm)
     action = str(tray_margin_action or "warn").strip().lower()
     if action not in ACTIONS:
@@ -202,6 +218,9 @@ def check_point(x_mm: Any, y_mm: Any,
     axes: List[str] = []
     reasons: List[str] = []
     warn: List[str] = []
+
+    if require_limits and limits is None:
+        return LimitVerdict(ok=False, trigger=TRIGGER_ROBOT, reason="机械臂限位缺失或无效", detail=det)
 
     if limits:
         if x < limits["x_min"] or x > limits["x_max"]:

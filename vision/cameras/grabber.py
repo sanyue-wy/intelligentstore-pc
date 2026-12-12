@@ -31,6 +31,11 @@ class FrameGrabber:
         self.stale_s = float(stale_s)
         self.max_fail = int(max_fail)
         self._cv = threading.Condition()
+        # Shared with final pick write where configured by VisionService.
+        self.observation_lock = threading.RLock()
+        self.observation_generation = 0
+        self.observation_time = 0.0
+        self.observation_size = None
         self._frame: Optional[np.ndarray] = None
         self._seq = 0
         self._ts = 0.0
@@ -88,32 +93,41 @@ class FrameGrabber:
 
     def wait_frame(self, after_seq: int, timeout_s: float) -> Optional[Tuple[np.ndarray, int]]:
         """等待 seq > after_seq 的帧。返回 (帧副本, seq) 或 None(超时)。"""
-        deadline = time.time() + timeout_s
+        r = self.wait_observation(after_seq, timeout_s)
+        return r[:2] if r is not None else None
+
+    def wait_observation(self, after_seq: int, timeout_s: float):
+        """Return frame, sequence, monotonic capture time and source generation."""
+        deadline = time.monotonic() + timeout_s
         with self._cv:
             while self._seq <= after_seq and not self._stop.is_set():
-                left = deadline - time.time()
+                left = deadline - time.monotonic()
                 if left <= 0:
                     return None
                 self._cv.wait(left)
             if self._frame is None or self._seq <= after_seq:
                 return None
-            return self._frame.copy(), self._seq
+            frame, seq, stamp, generation = self._packet
+        return frame.copy(), seq, stamp, generation
 
     def fresh_frames(self, n: int, timeout_s: float, skip: int = 0) -> List[np.ndarray]:
         """取调用之后采集的 n 帧 (先丢弃 skip 帧, 例如曝光/机械臂刚移出视野时)。"""
+        return [r[0] for r in self.fresh_observations(n, timeout_s, skip)]
+
+    def fresh_observations(self, n: int, timeout_s: float, skip: int = 0):
         _, seq, _ = self.latest()
-        out: List[np.ndarray] = []
-        deadline = time.time() + timeout_s
+        out = []
+        deadline = time.monotonic() + timeout_s
         skipped = 0
         while len(out) < n:
-            r = self.wait_frame(seq, max(0.0, deadline - time.time()))
+            r = self.wait_observation(seq, max(0.0, deadline - time.monotonic()))
             if r is None:
                 break
-            frame, seq = r
+            seq = r[1]
             if skipped < skip:
                 skipped += 1
                 continue
-            out.append(frame)
+            out.append(r)
         return out
 
     def add_listener(self, fn: Callable[[np.ndarray, int], None]):
@@ -175,11 +189,19 @@ class FrameGrabber:
             now = time.time()
             if ok and frame is not None and frame.size > 0:
                 fails = 0
+                stamp = time.monotonic()
+                size = frame.shape[:2]
+                with self.observation_lock:
+                    if size != self.observation_size or stamp - self.observation_time >= self.stale_s:
+                        self.observation_generation += 1
+                    self.observation_time, self.observation_size = stamp, size
+                    generation = self.observation_generation
                 with self._cv:
                     self._frame = frame
                     self._seq += 1
                     self._ts = now
                     seq = self._seq
+                    self._packet = (frame, seq, stamp, generation)
                     self._cv.notify_all()
                 n_win += 1
                 if now - t_win >= 1.0:
@@ -192,6 +214,10 @@ class FrameGrabber:
                         logger.exception("帧回调异常")
                 continue
             fails += 1
+            with self.observation_lock:
+                if self.observation_time:
+                    self.observation_generation += 1
+                    self.observation_time = 0.0
             stale = (now - max(self._ts, t_opened)) > self.stale_s
             if fails >= self.max_fail or stale:
                 self.reconnects += 1

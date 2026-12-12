@@ -453,6 +453,19 @@ def pack_cmd(cmd: HostCmd) -> bytes:
     )
 
 
+def unpack_cmd(data: bytes) -> Optional[HostCmd]:
+    """Decode and validate command framing before a raw transport write."""
+    if len(data) != HOST_FRAME_LEN:
+        return None
+    (sof, ver, frame_type, flags, seq, task_id, x, y, grip, timeout,
+     z, tray, storage, slot, _reserved) = _CMD_STRUCT.unpack(data)
+    if (sof, ver, frame_type) != (HOST_SOF, HOST_VER, HOST_TYPE_CMD):
+        return None
+    return HostCmd(flags=flags, seq=seq, task_id=task_id, target_x_um=x, target_y_um=y,
+                   grip_cmd=grip, timeout_ms=timeout, z_cmd=z, tray_cmd=tray,
+                   storage_cmd=storage, storage_param=slot)
+
+
 def unpack_status(data: bytes) -> Optional[HostStatus]:
     """
     解包 32 字节数据为 HostStatus 对象

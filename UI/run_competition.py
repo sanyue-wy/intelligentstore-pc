@@ -12,11 +12,10 @@
 每件一个闭环:
     多帧扫描托盘 -> 选最好抓的一件 -> 风险评估 (置信度低/叠放 -> 先抖料重扫, 最多 2 次)
     -> 查/分配储物盒 -> 下位机闭环抓放 -> 成功: 大屏显示 序号/名称/图片/总数 (推送完成才继续)
-    失败: 记下位置换一件, 多次失败抖料;  连续空盘 (抖料后仍为空) 判定完成
+    失败: 记下位置，重扫后换一件。连续空盘判定完成。
 
 赛规保护 (PDF 第 10~12 页):
-    * 15 秒无动作或无显示判负 -> 动作看门狗: 距上次动作超过 IDLE_GUARD_S (默认 9s) 时先抖料;
-      单件超时 SORT_TIMEOUT_S=12s
+    * 单件超时 SORT_TIMEOUT_S=12s
     * 每盒最多 4 件 / 最多 6 类 -> 超出时执行页告警 (几乎肯定识别错了)
     * 运行中不碰电脑 -> 物理启动键; 比赛模式自动关闭网页调试台 (start_competition.sh)
 
@@ -29,10 +28,7 @@
     EXPECTED_TOTAL=12          已知货物总数时填写, 达到即结束 (省去最后的空盘确认)
     START_SOURCES=web,key,gpio,enter   启动来源 (见 UI/start_trigger.py); auto = 不等待
     START_GPIO_PIN=37          GPIO 启动键 (BOARD 编号)
-    COMMIT_CONF=0.45           低于此置信度先抖料重扫
-    PREFETCH_STAGE=0           机械臂到达该阶段 (4=去放置位 5=放置) 时提前扫描下一件; 0=关闭
-                               先确认该阶段机械臂已离开相机视野再开, 每件约省 0.3~0.5s
-    IDLE_GUARD_S=9             动作看门狗阈值
+    COMMIT_CONF=0.45           低于此置信度重扫；仍待确认时结束本轮
     ONESHOT=1                  跑完一轮就退出 (不回待机)
     IS_RUN_PAGE_PORT=8088      执行页端口 (0 = 关闭)
 """
@@ -52,6 +48,8 @@ if PARENT_DIR not in sys.path:
     sys.path.insert(0, PARENT_DIR)
 
 from communication import create_comm_client
+from communication.client import AutoPickAuthorization
+from vision.limits import load_motion_limits
 from vision import create_vision_service
 from UI.planner import SorterPlanner, display_name
 from UI.controller import CompetitionController
@@ -67,18 +65,14 @@ log = logging.getLogger("competition")
 SHOT_DIR = os.environ.get("SORT_SHOT_DIR", "/tmp/sort_shots")
 SCAN_FRAMES = int(os.environ.get("SCAN_FRAMES", 0)) or None        # None = vision_config.json
 EXPECTED_TOTAL = int(os.environ.get("EXPECTED_TOTAL", 0))
-MAX_EMPTY_SHAKES = int(os.environ.get("MAX_EMPTY_SHAKES", 2))
-MAX_FAILS_BEFORE_SHAKE = 3
-# 失败上限 (防止最后一件卡在不可达位置时无限循环, 抖料又骗过 15s 判负)
+MAX_EMPTY_RESCAN = 2
+# 失败上限 (防止最后一件卡在不可达位置时无限循环)
 MAX_FAILS_PER_SPOT = int(os.environ.get("MAX_FAILS_PER_SPOT", 3))      # 同一位置失败几次后永久跳过
 MAX_CONSEC_FAILS = int(os.environ.get("MAX_CONSEC_FAILS", 8))          # 连续失败 (中间无成功) 几次结束本轮
 MAX_ROUND_FAILS = int(os.environ.get("MAX_ROUND_FAILS", 20))           # 本轮累计失败几次结束本轮
-MAX_BLOCKED_SHAKES = int(os.environ.get("MAX_BLOCKED_SHAKES", 2))      # 剩下的全是被跳过的件时抖料几次后结束
 SPOT_RADIUS_PX = 25.0
 MAX_UNCERTAIN_RETRY = int(os.environ.get("MAX_UNCERTAIN_RETRY", 2))
 COMMIT_CONF = float(os.environ.get("COMMIT_CONF", 0.45))
-PREFETCH_STAGE = int(os.environ.get("PREFETCH_STAGE", 0))
-IDLE_GUARD_S = float(os.environ.get("IDLE_GUARD_S", 9.0))
 ONESHOT = os.environ.get("ONESHOT", "0") == "1"
 RUN_PAGE_PORT = int(os.environ.get("IS_RUN_PAGE_PORT", 8088))
 LOCK_FILE = "/tmp/is_competition.lock"
@@ -214,6 +208,8 @@ class CompetitionApp:
         if action == "start":
             if self.state not in ("standby", "finished"):
                 return False, f"当前状态 {self.state}, 不能开始"
+            if load_motion_limits(getattr(self.client, "motion_calib_path", None)) is None:
+                return False, "机械臂限位缺失或无效，禁止开始比赛"
             return (True, "已开始") if self.trigger.fire("web") else (False, "未就绪, 稍后再按")
         if action == "stop":
             if self.state != "running":
@@ -279,6 +275,7 @@ class CompetitionApp:
                                             continuous_detect=False)
         self.vision.set_camera_source(use_synthetic=os.environ.get("USE_SYNTHETIC_CAM", "0") == "1",
                                       device_id=0)
+        self.client.motion_calib_path = getattr(self.vision.calibrator, "config_path", None)
         self.vision.start()
         det = self.vision.detector
         self.event("视觉: " + (det.engine.describe() if hasattr(det, "engine") else "HSV 颜色检测"))
@@ -339,6 +336,11 @@ class CompetitionApp:
         return self.exit_code
 
     def run_round(self):
+        # Recheck when triggered: the file may change while the UI waits in standby.
+        if load_motion_limits(getattr(self.client, "motion_calib_path", None)) is None:
+            self.state, self.hint = "standby", "机械臂限位缺失或无效，禁止开始比赛"
+            self.event(self.hint, "error")
+            return self.hint
         self.stop_round.clear()
         self.controller.cancel_flag = False
         self.planner = planner = SorterPlanner()
@@ -357,63 +359,46 @@ class CompetitionApp:
         fail_spots = []
         spot_fails = []                 # [[u, v, 次数]] 同一位置累计失败 (抖料后货物没动也算同一位置)
         blocked = []                    # 永久跳过的位置
-        consec_fails = round_fails = blocked_shakes = 0
-        prefetched = None
+        consec_fails = round_fails = 0
         screen_warned = False
         try:
             while not self.stop_round.is_set():
                 if EXPECTED_TOTAL and self.total_done >= EXPECTED_TOTAL:
                     break
-                # ---------- 动作看门狗 (赛规 15s 无动作判负)
-                if time.time() - self.controller.last_motion > IDLE_GUARD_S:
-                    self.event(f"动作看门狗: {IDLE_GUARD_S:.0f}s 无动作, 抖料保持动作", "warn")
-                    self.controller.shake_tray()
-
-                if prefetched is not None:
-                    targets, frame = prefetched
-                    prefetched = None
-                else:
-                    targets, frame = self.vision.scan(SCAN_FRAMES)
+                targets, frame = self.vision.scan(SCAN_FRAMES)
                 self.scan_n += 1
                 ann, _ = self.vision.get_latest_frame_and_targets()
                 scan_img = report.save_scan_image(ann, self.scan_n, raw=frame, targets=targets)
 
                 if not targets:
                     empty_rounds += 1
-                    if empty_rounds > MAX_EMPTY_SHAKES:
+                    if empty_rounds > MAX_EMPTY_RESCAN:
                         break
-                    self.event(f"托盘无可识别货物, 抖料后重扫 ({empty_rounds}/{MAX_EMPTY_SHAKES})")
-                    self.controller.shake_tray()
+                    self.event(f"无可识别货物，重扫 ({empty_rounds}/{MAX_EMPTY_RESCAN})")
                     continue
                 empty_rounds = 0
 
-                if not any(getattr(t, "auto_pick_allowed", True) for t in targets):
-                    result = "托盘归属待确认"
-                    self.event(f"检测到 {len(targets)} 个待确认候选，禁止自动抓取；本轮暂停，不抖料强行重试", "warn")
+                checked = [(target, self.vision.validate_auto_pick(target)) for target in targets]
+                eligible = [target for target, (allowed, _) in checked if allowed]
+                if not eligible:
+                    result = "托盘或候选待确认"
+                    reasons = "；".join(sorted({reason for _, (allowed, reason) in checked if not allowed}))
+                    self.event(f"检测到 {len(targets)} 个待确认候选，禁止自动抓取：{reasons}", "warn")
                     break
-                t = planner.pick_next(targets, skip=fail_spots, blocked=blocked, blocked_radius_px=SPOT_RADIUS_PX)
+                t = planner.pick_next(eligible, skip=fail_spots, blocked=blocked, blocked_radius_px=SPOT_RADIUS_PX)
                 if t is None:
-                    blocked_shakes += 1
-                    if blocked_shakes > MAX_BLOCKED_SHAKES:
-                        result = "剩余货物无法抓取"
-                        self.event(f"剩下 {len(targets)} 件都在反复失败的位置, 抖料 {MAX_BLOCKED_SHAKES} 次仍无变化, 结束本轮", "error")
-                        break
-                    self.event(f"剩下的货物都在反复失败的位置, 抖料尝试挪动 ({blocked_shakes}/{MAX_BLOCKED_SHAKES})", "warn")
-                    blocked.clear()             # 抖料后货物可能已挪位, 给一次机会; 仍在原地会很快再次被跳过
-                    self.controller.shake_tray()
-                    continue
-                if not getattr(t, "auto_pick_allowed", True):
-                    result = "托盘归属待确认"
-                    self.event("目标不具备自动抓取许可，停止本轮", "error")
+                    result = "剩余货物无法抓取"
+                    self.event("当前没有可选目标，结束本轮", "warn")
                     break
                 why = planner.assess(t, targets)
                 if why and uncertain < MAX_UNCERTAIN_RETRY:
                     uncertain += 1
-                    self.event(f"暂不抓 {display_name(t)}: {why}, 抖料重扫 ({uncertain}/{MAX_UNCERTAIN_RETRY})")
-                    self.controller.shake_tray()
+                    self.event(f"暂不抓 {display_name(t)}: {why}，重扫 ({uncertain}/{MAX_UNCERTAIN_RETRY})")
                     continue
                 if why:
-                    self.event(f"{why}, 已重扫 {uncertain} 次, 仍然抓取", "warn")
+                    result = "重扫后目标仍待确认"
+                    self.event(f"{why}，已重扫 {uncertain} 次，停止本轮", "warn")
+                    break
                 uncertain = 0
 
                 name = display_name(t)
@@ -422,17 +407,10 @@ class CompetitionApp:
                 shot = _save_crop(frame, t, seq)
                 self.event(f"抓取 {name} conf={t.confidence:.2f} mm=({t.x_mm:.1f},{t.y_mm:.1f}) -> {slot + 1} 号盒")
 
-                pre = {"thread": None, "result": None}
-                on_stage = None
-                if PREFETCH_STAGE > 0:
-                    def on_stage(stage, pre=pre):
-                        if pre["thread"] is None and PREFETCH_STAGE <= stage < 7:
-                            def job():
-                                pre["result"] = self.vision.scan(SCAN_FRAMES)
-                            pre["thread"] = threading.Thread(target=job, daemon=True)
-                            pre["thread"].start()
-
-                res = self.controller.sort_one(t.x_mm, t.y_mm, slot, on_stage=on_stage)
+                # A new scan revokes the previous batch. Do not prefetch while its
+                # MOVE/PERMIT is pending. Rescan after the firmware task terminates.
+                authorization = AutoPickAuthorization(self.vision, t, cancelled=self.stop_round.is_set)
+                res = self.controller.sort_one(t.x_mm, t.y_mm, slot, auto_pick=authorization)
                 item = dict(seq=seq if res.success else None, label=name, category=t.category,
                             conf=t.confidence, slot=slot + 1, u=t.u_pixel, v=t.v_pixel,
                             x_mm=t.x_mm, y_mm=t.y_mm, elapsed_s=round(res.elapsed_s, 2), scan=scan_img,
@@ -442,7 +420,7 @@ class CompetitionApp:
                     self.total_done += 1
                     planner.mark_done(t)
                     fail_spots.clear()
-                    consec_fails = blocked_shakes = 0
+                    consec_fails = 0
                     self.ui.update_status(seq=self.total_done, name=name, total=self.total_done,
                                           image_path=shot, stage="分拣中")
                     if not self.ui.flush(1.0) and not screen_warned:
@@ -450,11 +428,6 @@ class CompetitionApp:
                         self.event("大屏推送未确认 (大屏服务 :8756 不可达? 本轮不再重复提示)", "warn")
                     item["shot"] = shot
                     self.event(f"✔ 第 {self.total_done} 件 {name} 完成, 用时 {res.elapsed_s:.1f}s")
-                    if pre["thread"] is not None:
-                        pre["thread"].join(timeout=4.0)
-                        r = pre["result"]
-                        if r is not None and r[1] is not None:
-                            prefetched = r
                 elif res.fatal:
                     result = "急停"
                     self.event("急停, 结束本轮", "error")
@@ -470,17 +443,12 @@ class CompetitionApp:
                         if n >= MAX_FAILS_PER_SPOT:
                             blocked.append((t.u_pixel, t.v_pixel))
                             self.event(f"{name} 在同一位置失败 {n} 次, 本轮不再抓这里", "warn")
-                    if pre["thread"] is not None:
-                        pre["thread"].join(timeout=4.0)
                     if consec_fails >= MAX_CONSEC_FAILS or round_fails >= MAX_ROUND_FAILS:
                         result = "失败过多"
                         self.event(f"连续失败 {consec_fails} 次 / 本轮累计 {round_fails} 次, 结束本轮 "
                                    "(检查下位机、标定或夹爪)", "error")
                         self.items.append(report.item(**item))
                         break
-                    if len(fail_spots) >= MAX_FAILS_BEFORE_SHAKE:
-                        self.controller.shake_tray()
-                        fail_spots.clear()
                 self.items.append(report.item(**item))
                 for w in planner.warnings:
                     report.warn_once(w)

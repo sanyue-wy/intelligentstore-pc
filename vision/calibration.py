@@ -80,6 +80,9 @@ class CoordinateCalibrator(VisionCalibrator):
 
     def __init__(self, config_path: Optional[str] = None):
         self._lock = threading.RLock()
+        # 与物理写入同步的短锁；图像处理和标定计算不持有此锁。
+        self.tray_authorization_lock = threading.RLock()
+        self.tray_authorization_revision = 0
         # 标定文件路径优先级: 显式参数 > IS_CALIB_CONFIG > vision/calib_config.json
         # (IS_CALIB_CONFIG 供现场用另一份标定/验收配置跑, 不动仓库现场文件)
         self.config_path = config_path or os.environ.get("IS_CALIB_CONFIG") or os.path.join(
@@ -327,9 +330,11 @@ class CoordinateCalibrator(VisionCalibrator):
             logger.error("保存标定失败: %s", e)
 
     @_locked
+    @_locked
     def load_config(self) -> bool:
         if not os.path.exists(self.config_path):
             return False
+        self.invalidate_tray_authorization("tray_calibration_changed")
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -391,13 +396,14 @@ class CoordinateCalibrator(VisionCalibrator):
         tr.hist.clear()
         tr.pending.clear()
         tr.fails = 0
-        tr.locked_live = True
+        tr.locked_live = False
         tr.event = ""
         self._fixed_wh = frame_wh
         self._compute_tray_matrix()
-        self.tray_status.update({"enabled": True, "ok": True, "live": True, "detect_ok": True,
+        self._set_tray_verification(False, "tray_fixed_reference_only")
+        self.tray_status.update({"enabled": True, "ok": True, "detect_ok": False,
                                  "fixed": True, "fails": 0,
-                                 "msg": "固定托盘位置 (fixed_px), 不自动检测"})
+                                 "msg": "已加载 fixed_px，等待核对实时托盘位置"})
         f = self.tray_cfg.get("fixed_px") or {}
         if not f.get("corners"):
             self.tray_status["fixed_hint"] = ("fixed_px 是矩形, 只适合相机正对托盘; 托盘在画面里是梯形 (相机斜看) 时"
@@ -413,39 +419,90 @@ class CoordinateCalibrator(VisionCalibrator):
             return pts
         return np.float32([self.correct_parallax(float(u), float(v), height_mm) for u, v in pts])
 
+    def _set_tray_verification(self, verified: bool, reason: str):
+        with self.tray_authorization_lock:
+            if not verified and self.tray_status.get("verified"):
+                self.tray_authorization_revision += 1
+            self.tray_status.update(verified=verified, live=verified, authorization_reason=reason)
+
+    def invalidate_tray_authorization(self, reason: str):
+        with self.tray_authorization_lock:
+            self.tray_authorization_revision += 1
+            self._set_tray_verification(False, reason)
+
+    def _fixed_observation_reference(self):
+        """fixed_px 为内框，实时白色轮廓为外沿。投影至同一个外沿高度再比较。"""
+        cfg = self.tray_cfg
+        z_fixed = float(cfg.get("fixed_z_mm") or 0)
+        z_rim = float(cfg.get("rim_height_mm") or 0)
+        outer = traymod.outer_tray_pts(cfg)
+        if self.tray_pose is not None:
+            plane = traymod.height_homography(self.tray_pose, z_rim)
+        elif z_fixed == z_rim:
+            if not cfg.get("rim_mm"):
+                return self.tray_tracker.stable
+            plane = cv2.getPerspectiveTransform(traymod.inner_tray_pts(cfg), self.tray_tracker.stable)
+        else:
+            # 只有不同高度的手点，且无可信的高度投影，无法比较。
+            return None
+        return cv2.perspectiveTransform(outer.reshape(-1, 1, 2), plane).reshape(4, 2)
+
     @_locked
     def update_tray(self, frame: Optional[np.ndarray], force: bool = False) -> dict:
         """
-        在 frame 里重新检测托盘 (scan 时每次调用; 连续预览时每 redetect_every 帧一次)。
+        在每个送检的画面中观察托盘。保留 force 参数兼容原调用方。
         托盘位置变化才重算映射。返回 tray_status。
         """
-        if not self.tray_mode or frame is None:
+        if not self.tray_mode:
             return self.tray_status
-        if self.tray_fixed:
-            h, w = frame.shape[:2]
-            if self.image_size is None:
-                self.image_size = (w, h)
-            if self.tray_H is None or getattr(self, "_fixed_wh", None) != (w, h) or not self.tray_tracker.locked_live:
-                self._apply_fixed_tray((w, h))
-            return self.tray_status
-        self._tray_frame_n += 1
-        every = max(1, int(self.tray_cfg.get("redetect_every", 15)))
-        if not force and self.tray_tracker.locked_live and self._tray_frame_n % every:
+        if frame is None or frame.size == 0:
+            self._set_tray_verification(False, "tray_observation_missing")
             return self.tray_status
         h, w = frame.shape[:2]
+        wh = (w, h)
         if self.image_size is None:
-            self.image_size = (w, h)
+            self.image_size = wh
+        fixed = self.tray_fixed
+        if fixed and (self.tray_H is None or getattr(self, "_fixed_wh", None) != wh):
+            self._apply_fixed_tray(wh)
         if self.cam_height_mm > 0 and self.principal_px is None and self.camera_matrix is None:
             self.principal_px = (w / 2.0, h / 2.0)
-        undist = (lambda p: self._undistort(p)) if self.camera_matrix is not None else None
-        res = traymod.detect_tray(frame, self.tray_cfg, undist)
-        changed = self.tray_tracker.update(res)
-        if changed:
-            self._compute_tray_matrix()
         tr = self.tray_tracker
+        undist = self._undistort if self.camera_matrix is not None else None
+        # Fixed reference already captures perspective distortion, including steep tilt.
+        res = traymod.detect_tray(frame, self.tray_cfg, undist, check_aspect=False) if fixed else (
+            traymod.detect_tray(frame, self.tray_cfg, undist))
+        reference = self._fixed_observation_reference() if fixed else tr.reference
+        measured = traymod.observation_reliable(res)
+        ref_wh = (self.tray_cfg.get("fixed_px") or {}).get("image_size") if fixed else None
+        tolerance = float(self.tray_cfg.get("jump_px", 4.0))
+        if wh != tuple(ref_wh or self.image_size) or wh != self.image_size:
+            reason = "tray_resolution_mismatch"
+        elif not measured:
+            reason = "tray_observation_unreliable" if res.ok else "tray_observation_lost"
+        elif reference is None or not np.isfinite(tolerance) or tolerance <= 0:
+            reason = "tray_observation_reference_missing"
+        elif traymod.corners_delta_px(res.corners, reference) > tolerance:
+            reason = "tray_position_mismatch"
+        else:
+            reason = ""
+        # 一旦观察到位移或遮挡，先吊销授权，再处理用于显示的跟踪器和变换。
+        if reason:
+            self._set_tray_verification(False, reason)
+        if fixed:
+            tr.fails = 0 if measured else tr.fails + 1
+        elif tr.update(res):
+            if self.tray_status.get("verified"):
+                self.invalidate_tray_authorization("tray_mapping_changed")
+            self._compute_tray_matrix()
+        if not fixed and not reason and (tr.pending or tr.event or not tr.locked_live):
+            reason = "tray_tracking_pending"
+        if not reason and self.tray_H is None:
+            reason = "tray_mapping_unavailable"
+        self._set_tray_verification(not reason, reason)
         st = self.tray_status
-        st.update({"enabled": True, "ok": tr.stable is not None and tr.fails < 5,
-                   "live": tr.locked_live, "detect_ok": res.ok, "msg": res.msg,
+        st.update({"enabled": True, "fixed": fixed, "ok": self.tray_H is not None,
+                   "detect_ok": measured, "msg": res.msg or reason,
                    "aspect_err": res.aspect_err, "area_ratio": res.area_ratio, "fails": tr.fails})
         if tr.event:
             st["event"] = tr.event
@@ -695,6 +752,7 @@ class CoordinateCalibrator(VisionCalibrator):
     @_locked
     def configure_tray(self, updates: dict) -> dict:
         """网页调试台修改托盘参数 (尺寸/壁厚/axes/参考点/开关), 立即生效; 调用方再 save_config()。"""
+        self.invalidate_tray_authorization("tray_calibration_changed")
         old_corners = self.tray_tracker.stable if self.tray_tracker is not None else None
         self.tray_cfg = traymod.merge_cfg({**self.tray_cfg, **(updates or {})})
         if not traymod.tray_ready(self.tray_cfg):
@@ -745,6 +803,7 @@ class CoordinateCalibrator(VisionCalibrator):
     def set_intrinsics(self, camera_matrix, dist_coeffs, persist: bool = False, source: str = ""):
         """更新内参/畸变 (棋盘格或托盘直边估计), 托盘需在新的去畸变坐标下重新锁定。
         source 以 "chessboard" 开头 = 完整棋盘格标定, 焦距可信, 透视位姿直接用它。"""
+        self.invalidate_tray_authorization("tray_calibration_changed")
         self.camera_matrix = None if camera_matrix is None else np.array(camera_matrix, np.float64)
         self.dist_coeffs = None if dist_coeffs is None else np.array(dist_coeffs, np.float64).reshape(-1)
         self.focal_trusted = (float((self.camera_matrix[0, 0] + self.camera_matrix[1, 1]) / 2)
@@ -753,6 +812,7 @@ class CoordinateCalibrator(VisionCalibrator):
             self.tray_tracker.hist.clear()
             self.tray_tracker.pending.clear()
             self.tray_tracker.stable = None
+            self.tray_tracker.reference = None
             self.tray_tracker.locked_live = False
             self.tray_H = None
             self.tray_pose = None

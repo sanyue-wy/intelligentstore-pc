@@ -2078,7 +2078,11 @@ class TestTrayInferMask(unittest.TestCase):
         svc, det, _eng = self._service([self.BOX_OUT],
                                        detect={"hard_drop_roi_overlap": 0.30})
         # 本用例只验检测门禁与 A2 证据隔离, 托盘管道用固定注入代替
-        svc._update_tray = lambda frames, force=True: det.set_infer_mask_poly(self.POLY)
+        def inject_infer_mask(frames, **_):
+            det.set_infer_mask_poly(self.POLY)
+            return None, "tray_test_fixture"
+
+        svc._update_tray = inject_infer_mask
         ts, _ref = svc.scan(n_frames=2, skip_frames=0)
         self.assertEqual(ts, [])
         self.assertTrue(svc.last_scan_det_rejects)

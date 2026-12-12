@@ -98,55 +98,14 @@ class MessageRouter(MessageRouterBase):
             )
             return
 
+        # Bus messages do not carry a live VisionService issuer. Bare coordinates
+        # and serialized targets cannot start an automatic task.
         payload = msg.payload
-        # payload 可为 VisionTarget 对象或字典 {"task_id": 101, "x_mm": 40.0, "y_mm": 20.0}
-        if isinstance(payload, VisionTarget):
-            task_id = payload.target_id
-            x_mm = payload.x_mm
-            y_mm = payload.y_mm
-        elif isinstance(payload, dict):
-            task_id = payload.get("task_id", 101)
-            x_mm = payload.get("x_mm", 40.0)
-            y_mm = payload.get("y_mm", 20.0)
-        else:
-            return
-
-        self._task_cancel_flag = False
-        self._active_task_thread = threading.Thread(
-            target=self._run_sorting_workflow,
-            args=(task_id, x_mm, y_mm),
-            name="RouterWorkflowThread",
-            daemon=True
-        )
-        self._active_task_thread.start()
-
-    def _run_sorting_workflow(self, task_id: int, x_mm: float, y_mm: float):
-        if not self.comm_client or not self.comm_client.is_connected:
-            self.bus.publish(
-                TOPIC_TASK_DONE,
-                {"task_id": task_id, "success": False, "reason": "下位机未连接"},
-                sender="router"
-            )
-            return
-
-        def on_prog(stage_str: str, pct: int):
-            self.bus.publish(
-                TOPIC_TASK_PROGRESS,
-                {"task_id": task_id, "stage": stage_str, "progress": pct},
-                sender="router"
-            )
-
-        success = self.comm_client.execute_sorting_task(
-            task_id=task_id,
-            target_x_mm=x_mm,
-            target_y_mm=y_mm,
-            timeout_s=25.0,
-            progress_callback=on_prog,
-            cancel_token=lambda: self._task_cancel_flag
-        )
-
+        task_id = getattr(payload, "target_id", 0)
+        if isinstance(payload, dict):
+            task_id = payload.get("task_id", 0)
         self.bus.publish(
             TOPIC_TASK_DONE,
-            {"task_id": task_id, "success": success},
+            {"task_id": task_id, "success": False, "reason": "总线任务缺少实时视觉授权"},
             sender="router"
         )

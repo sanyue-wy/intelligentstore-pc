@@ -24,6 +24,7 @@ import os
 import time
 
 from UI.interfaces import ControllerBase, SortResult
+from communication.client import check_motion_xy
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +38,19 @@ class CompetitionController(ControllerBase):
         self.last_motion = time.time()
         self.cancel_flag = False
 
-    def sort_one(self, x_mm: float, y_mm: float, slot: int, on_stage=None) -> SortResult:
+    def sort_one(self, x_mm: float, y_mm: float, slot: int, on_stage=None, *, auto_pick=None) -> SortResult:
         """
         slot: 0~5 (协议槽位号)。
-        on_stage(res_stage:int): 可选, 任务执行中下位机阶段变化时回调 (见 protocol.ResStage:
-            1 去取件 2 抓取 3 运输 4 去放置位 5 放置 6 返回)。比赛流程用它在机械臂离开托盘视野后
-            提前扫描下一件 (PREFETCH_STAGE)。回调里不要做耗时操作。
+        on_stage(res_stage:int): 可选, 任务执行中下位机阶段变化时回调 (见 protocol.ResStage)。
+        回调里不要做耗时操作。
         """
         t0 = time.time()
+        if auto_pick is None:
+            return SortResult(False, message="缺少自动抓取授权", elapsed_s=time.time() - t0)
+        verdict = check_motion_xy(x_mm, y_mm, getattr(self.client, "motion_calib_path", None))
+        if not verdict.ok or (x_mm, y_mm) != (auto_pick.target.x_mm, auto_pick.target.y_mm):
+            return SortResult(False, message=verdict.reason or "运动坐标与视觉授权不匹配",
+                              elapsed_s=time.time() - t0)
         self.last_motion = t0
         self._task_id = (self._task_id % 250) + 1
         last = {"stage": -1}
@@ -65,17 +71,17 @@ class CompetitionController(ControllerBase):
         try:
             # GOTO_SLOT 是绝对槽位, 重发无副作用; send_cmd 内部已重试, 这里再整体补发一次。
             # 仍无 ACK 就放弃本件: 盘没转到位就抓放 = 放错盒 (直接丢分), 宁可不放。
-            if not self.client.send_storage_slot(int(slot) % 6):
+            if not self.client.send_storage_slot(int(slot) % 6, auto_pick=auto_pick):
                 self.last_motion = time.time()
                 logger.warning("[Controller] 储物盘转位无 ACK, 补发一次")
-                if not self.client.send_storage_slot(int(slot) % 6):
+                if not self.client.send_storage_slot(int(slot) % 6, auto_pick=auto_pick):
                     logger.error("[Controller] 储物盘转位仍无 ACK, 放弃本件 (不抓取, 避免放错盒)")
                     return SortResult(False, message="储物盘转位无 ACK, 未抓取", slot_fail=True,
                                       elapsed_s=time.time() - t0)
             res = self.client.execute_sorting_task_ex(
                 task_id=self._task_id, target_x_mm=float(x_mm), target_y_mm=float(y_mm),
                 timeout_s=self.timeout_s, permit_delay_s=0.0, progress_callback=progress,
-                cancel_token=lambda: self.cancel_flag)
+                cancel_token=lambda: self.cancel_flag, auto_pick=auto_pick)
         except Exception as e:
             logger.exception("[Controller] 动作异常")
             return SortResult(False, message=str(e), elapsed_s=time.time() - t0)
@@ -86,11 +92,6 @@ class CompetitionController(ControllerBase):
                          fatal=res.is_estop, message=res.message, elapsed_s=time.time() - t0)
         if not res.success:
             logger.warning("[Controller] 任务 %d 失败: %s", self._task_id, res.message)
-            if not res.is_estop:
-                try:
-                    self.client.send_clear()          # 清抓空等报警, 便于下一件继续
-                except Exception:
-                    pass
         return out
 
     def shake_tray(self, settle_s: float = 0.8) -> None:

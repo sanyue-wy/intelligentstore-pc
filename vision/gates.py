@@ -74,7 +74,7 @@ GATE_DEFAULT: Dict[str, Tuple[str, str]] = {
     "imaging_locked": ("warn", "fail"),
     "intrinsics": ("warn", "warn"),
     "color_imaging": ("warn", "fail"),
-    "robot_limits": ("warn", "warn"),
+    "robot_limits": ("warn", "fail"),
     "pose": ("fail", "fail"),
     "cam_self": ("warn", "warn"),
 }
@@ -191,7 +191,7 @@ def resolve_levels(gates_cfg: Optional[Dict[str, Any]] = None, race: bool = Fals
                 v = None
             else:
                 d = v
-        out[gid] = d
+        out[gid] = "fail" if race and gid == "robot_limits" else d
     return out
 
 
@@ -563,14 +563,13 @@ def _g_robot_limits(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], str
     lim, margin, action = limitsmod.limits_from_config(ctx.calib_data)
     env_lim = limitsmod.limits_from_env()
     file_lim = limitsmod.parse_limits(raw)
-    source = "env" if env_lim is not None else ("file" if file_lim is not None else "none")
+    source = "env" if env_lim is not None else ("file" if lim is not None else "none")
     det = {"robot_limits_mm": raw, "parsed": lim, "source": source,
            "file_limits": file_lim, "env_limits": env_lim,
            "tray_margin_mm": margin, "tray_margin_action": action}
     if lim is None:
-        return False, ("机械臂限位未配置 (calib_config.json 里 robot_limits_mm=null, "
-                       "也没有 IS_ROBOT_LIMITS 环境变量): 发送前不会拦截越界坐标 "
-                       "(调试够用; 比赛前建议填 {x_min,x_max,y_min,y_max})"), det
+        return False, ("机械臂限位未配置或无效，禁止发送运动。"
+                       "请检查 IS_ROBOT_LIMITS 或标定文件 robot_limits_mm。"), det
     text = ("机械臂限位 x[%.1f,%.1f] y[%.1f,%.1f]" % (lim["x_min"], lim["x_max"],
                                                      lim["y_min"], lim["y_max"]))
     if source == "env":

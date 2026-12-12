@@ -22,6 +22,8 @@ import sys
 import time
 import logging
 import threading
+import struct
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Optional, Callable, List, Tuple, Dict, Any
 import serial
@@ -39,7 +41,7 @@ from .protocol import (
     ZState, TrayState, ResFlags, ResStage, ErrorMask, HostCmd, HostStatus, StreamFramer,
     build_move_cmd, build_permit_cmd, build_estop_cmd, build_clear_cmd,
     build_cancel_cmd, build_grip_cmd, build_z_cmd, build_tray_cmd, build_storage_cmd,
-    build_poll_cmd, pack_cmd
+    build_poll_cmd, pack_cmd, unpack_cmd
 )
 from .mock_device import MockSTM32
 
@@ -48,6 +50,27 @@ logger = logging.getLogger(__name__)
 #: connect() 未显式给出端口时使用的"自动发现"哨兵值。
 #: 传入 None 或 "auto" 都会触发自动扫描 (见 communication/serial_discovery.py)。
 DEFAULT_PORT = "auto"
+
+
+@dataclass(frozen=True)
+class AutoPickAuthorization:
+    vision: Any
+    target: Any
+
+    cancelled: Optional[Callable[[], bool]] = None
+
+    @contextmanager
+    def guard(self):
+        with self.vision.auto_pick_write_guard(self.target) as verdict:
+            if self.cancelled is not None and self.cancelled():
+                yield False, "任务已停止"
+            else:
+                yield verdict
+
+
+def check_motion_xy(x, y, config_path=None):
+    from vision.limits import check_point, load_motion_limits
+    return check_point(x, y, load_motion_limits(config_path), require_limits=True)
 
 
 @dataclass
@@ -96,6 +119,10 @@ class IntelligentSortingClient(SortingClientBase):
         self._serial: Optional[serial.Serial] = None
         self._mock_dev: Optional[MockSTM32] = None
         self._is_mock: bool = False
+        self.motion_calib_path = None
+        self._tx_lock = threading.Lock()
+        self._manual_move = None
+        self._auto_move = None
 
         self._lock = threading.Lock()
         self._running: bool = False
@@ -335,6 +362,7 @@ class IntelligentSortingClient(SortingClientBase):
     def disconnect(self):
         """断开连接并清理资源"""
         was_connected = self.is_connected
+        self._manual_move = self._auto_move = None
         self._running = False
 
         if self._mock_dev is not None:
@@ -413,20 +441,48 @@ class IntelligentSortingClient(SortingClientBase):
                 self._seq = 1
             return seq
 
-    def send_raw_frame(self, frame_bytes: bytes) -> bool:
-        """发送 32 字节原始二进制数据帧"""
-        if len(frame_bytes) != HOST_FRAME_LEN:
+    def send_raw_frame(self, frame_bytes: bytes, *, auto_pick=None, manual_permit=False) -> bool:
+        """Validate the exact frame immediately before transport, including retries."""
+        frame_bytes = bytes(frame_bytes)
+        cmd = unpack_cmd(frame_bytes)
+        if cmd is None or not self.is_connected:
             return False
-
-        if not self.is_connected:
-            return False
-
+        flag = cmd.flags
+        protective = (flag in (CmdFlags.NONE, CmdFlags.ESTOP, CmdFlags.CANCEL, CmdFlags.CLEAR)
+                      or (flag == CmdFlags.Z_MOTION and cmd.z_cmd == ZCmd.UP)
+                      or (flag == CmdFlags.GRIP and cmd.grip_cmd == GripCmd.OPEN)
+                      or (flag == CmdFlags.AUX and cmd.tray_cmd == TrayCmd.HOME
+                          and cmd.storage_cmd == StorageCmd.HOLD))
         try:
-            if self._is_mock and self._mock_dev:
-                self._mock_dev.receive_cmd_frame(frame_bytes)
-            elif self._serial and self._serial.is_open:
-                self._serial.write(frame_bytes)
-                self._serial.flush()
+            limits = None
+            if not protective:
+                from vision.limits import load_motion_limits
+                limits = load_motion_limits(self.motion_calib_path)
+            with self._tx_lock:
+                if not protective:
+                    reason = self._motion_denial(cmd, limits, auto_pick, manual_permit)
+                    if reason:
+                        logger.warning("拒绝运动 flags=%s task=%s: %s", flag, cmd.task_id, reason)
+                        return False
+                with (auto_pick.guard() if auto_pick is not None and not protective
+                      else nullcontext((True, ""))) as (allowed, reason):
+                    if not allowed:
+                        logger.warning("拒绝自动抓取 task=%s: %s", cmd.task_id, reason)
+                        return False
+                    if flag in (CmdFlags.MOTION, CmdFlags.ESTOP, CmdFlags.CLEAR, CmdFlags.CANCEL):
+                        self._manual_move = self._auto_move = None
+                    if self._is_mock and self._mock_dev:
+                        self._mock_dev.receive_cmd_frame(frame_bytes)
+                    elif self._serial and self._serial.is_open:
+                        if self._serial.write(frame_bytes) != len(frame_bytes):
+                            return False
+                    else:
+                        return False
+                    if flag == CmdFlags.MOTION:
+                        if auto_pick is None:
+                            self._manual_move = (cmd.task_id, cmd.target_x_mm, cmd.target_y_mm)
+                        else:
+                            self._auto_move = (cmd.task_id, auto_pick)
 
             self.stats["tx_frames"] += 1
             self.stats["tx_bytes"] += len(frame_bytes)
@@ -439,6 +495,48 @@ class IntelligentSortingClient(SortingClientBase):
             return True
         except Exception:
             return False
+
+    def _motion_denial(self, cmd, limits, auto_pick, manual_permit):
+        from vision.limits import check_point
+        flag = cmd.flags
+        if flag not in (CmdFlags.MOTION, CmdFlags.PERMIT, CmdFlags.GRIP, CmdFlags.Z_MOTION, CmdFlags.AUX):
+            return "拒绝混合运动指令"
+        if flag == CmdFlags.GRIP and cmd.grip_cmd != GripCmd.CLOSE:
+            return "无效夹爪指令"
+        if flag == CmdFlags.Z_MOTION and cmd.z_cmd != ZCmd.DOWN:
+            return "无效 Z 轴指令"
+        if flag == CmdFlags.AUX and (cmd.tray_cmd not in (TrayCmd.HOLD, TrayCmd.SHAKE)
+                                    or cmd.storage_cmd not in tuple(StorageCmd)
+                                    or (cmd.storage_cmd == StorageCmd.GOTO_SLOT and cmd.storage_param not in range(6))):
+            return "无效托盘或储物格指令"
+        if limits is None:
+            return "机械臂限位缺失或无效"
+        if flag == CmdFlags.MOTION:
+            verdict = check_point(cmd.target_x_mm, cmd.target_y_mm, limits, require_limits=True)
+            if not verdict.ok:
+                return verdict.reason
+        if auto_pick is not None:
+            if flag == CmdFlags.PERMIT:
+                previous = self._auto_move
+                if previous is None or previous[0] != cmd.task_id or previous[1] is not auto_pick:
+                    return "抓取许可与已发送的自动 MOVE 不匹配"
+            target = auto_pick.target
+            verdict = check_point(target.x_mm, target.y_mm, limits, require_limits=True)
+            if not verdict.ok:
+                return verdict.reason
+            if flag == CmdFlags.MOTION:
+                expected = HostCmd()
+                expected.target_x_mm, expected.target_y_mm = target.x_mm, target.y_mm
+                if (expected.target_x_um, expected.target_y_um) != (cmd.target_x_um, cmd.target_y_um):
+                    return "运动坐标与视觉授权不匹配"
+        elif flag == CmdFlags.PERMIT:
+            previous = self._manual_move
+            if not manual_permit or previous is None or previous[0] != cmd.task_id:
+                return "抓取许可需要自动授权或匹配的手动 MOVE"
+            verdict = check_point(previous[1], previous[2], limits, require_limits=True)
+            if not verdict.ok:
+                return verdict.reason
+        return ""
 
     def send_cmd(
         self,
@@ -455,11 +553,17 @@ class IntelligentSortingClient(SortingClientBase):
         tray_cmd: int = TrayCmd.HOLD,
         storage_cmd: int = StorageCmd.HOLD,
         storage_param: int = 0,
+        *, auto_pick=None, manual_permit=False,
     ) -> bool:
         """
         发送通用下行指令，支持 ACK 确认与自动超时重试
         每次尝试均分配推进序列号，避免因单次丢包导致下位机静默去重死锁
         """
+        if flags & CmdFlags.MOTION:
+            verdict = check_motion_xy(x_mm, y_mm, self.motion_calib_path)
+            if not verdict.ok:
+                logger.warning("拒绝运动 task=%s: %s", task_id, verdict.reason)
+                return False
         for _ in range(retries + 1):
             seq = self._next_seq()
             cmd = HostCmd(
@@ -473,9 +577,13 @@ class IntelligentSortingClient(SortingClientBase):
                 storage_cmd=storage_cmd,
                 storage_param=storage_param
             )
-            cmd.target_x_mm = x_mm
-            cmd.target_y_mm = y_mm
-            frame = pack_cmd(cmd)
+            try:
+                cmd.target_x_mm = float(x_mm)
+                cmd.target_y_mm = float(y_mm)
+                frame = pack_cmd(cmd)
+            except (ValueError, TypeError, OverflowError, struct.error):
+                logger.warning("无法编码下行指令 task=%s", task_id)
+                return False
 
             ack_ev = threading.Event()
             if wait_ack:
@@ -484,7 +592,7 @@ class IntelligentSortingClient(SortingClientBase):
                 self._waiting_ack_seq = seq
                 self._ack_event.clear()
 
-            ok = self.send_raw_frame(frame)
+            ok = self.send_raw_frame(frame, auto_pick=auto_pick, manual_permit=manual_permit)
             if not ok:
                 if wait_ack:
                     with self._ack_lock:
@@ -509,7 +617,7 @@ class IntelligentSortingClient(SortingClientBase):
     # 高层业务指令
     # ==========================================================================
 
-    def send_move(self, task_id: int, x_mm: float, y_mm: float, timeout_ms: int = 10000, wait_ack: bool = True) -> bool:
+    def send_move(self, task_id: int, x_mm: float, y_mm: float, timeout_ms: int = 10000, wait_ack: bool = True, *, auto_pick=None) -> bool:
         """下发目标坐标移动指令 (FLAG_MOTION)"""
         return self.send_cmd(
             flags=CmdFlags.MOTION,
@@ -517,15 +625,15 @@ class IntelligentSortingClient(SortingClientBase):
             x_mm=x_mm,
             y_mm=y_mm,
             timeout_ms=timeout_ms,
-            wait_ack=wait_ack
+            wait_ack=wait_ack, auto_pick=auto_pick,
         )
 
-    def send_permit(self, task_id: int = 0, wait_ack: bool = True) -> bool:
+    def send_permit(self, task_id: int = 0, wait_ack: bool = True, *, auto_pick=None, manual=False) -> bool:
         """下发抓取许可信号 (FLAG_PERMIT)"""
         return self.send_cmd(
             flags=CmdFlags.PERMIT,
             task_id=task_id,
-            wait_ack=wait_ack
+            wait_ack=wait_ack, auto_pick=auto_pick, manual_permit=manual
         )
 
     def send_estop(self, wait_ack: bool = False) -> bool:
@@ -611,12 +719,13 @@ class IntelligentSortingClient(SortingClientBase):
             wait_ack=wait_ack
         )
 
-    def send_storage_slot(self, slot: int, wait_ack: bool = True) -> bool:
+    def send_storage_slot(self, slot: int, wait_ack: bool = True, *, auto_pick=None) -> bool:
         """
         控制旋转储物盘定位到指定料格槽位 (0~5)
         """
         return self.send_cmd(
             flags=CmdFlags.AUX,
+            auto_pick=auto_pick,
             storage_cmd=StorageCmd.GOTO_SLOT,
             storage_param=slot % 6,
             wait_ack=wait_ack
@@ -756,6 +865,7 @@ class IntelligentSortingClient(SortingClientBase):
         progress_callback: Optional[Callable[[str, int], None]] = None,
         cancel_token: Optional[Callable[[], bool]] = None,
         permit_callback: Optional[Callable[[], bool]] = None,
+        *, auto_pick: Optional[AutoPickAuthorization] = None,
     ) -> bool:
         """
         完整自动化执行一次工件分拣闭环流程 (便捷布尔返回值)
@@ -768,7 +878,7 @@ class IntelligentSortingClient(SortingClientBase):
             permit_delay_s=permit_delay_s,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
-            permit_callback=permit_callback,
+            permit_callback=permit_callback, auto_pick=auto_pick,
         )
         return res.success
 
@@ -782,16 +892,20 @@ class IntelligentSortingClient(SortingClientBase):
         progress_callback: Optional[Callable[[str, int], None]] = None,
         cancel_token: Optional[Callable[[], bool]] = None,
         permit_callback: Optional[Callable[[], bool]] = None,
+        *, auto_pick: Optional[AutoPickAuthorization] = None,
     ) -> SortingTaskResult:
         """
         完整自动化执行一次工件分拣闭环流程，返回结构化 SortingTaskResult:
-        1. 检查报警并自动清警
+        1. 检查报警与急停状态
         2. 发送目标坐标 (FLAG_MOTION, X, Y)
         3. 等待到达取件位正上方 (RES_FLAGS & 0x04 / RES_STAGE=2)
         4. 视觉二次确认 (若配置了 permit_callback) 并发送抓取许可 (FLAG_PERMIT)
         5. 等待抓取、运送、放置、归位
         6. 抓空、急停、超时异常自动判定与分流处置
         """
+        if auto_pick is None:
+            return SortingTaskResult(False, task_id, is_aborted=True, message="缺少自动抓取授权")
+
         def report(msg: str, pct: int):
             if progress_callback:
                 try:
@@ -804,20 +918,25 @@ class IntelligentSortingClient(SortingClientBase):
         # 1. 准备检查
         report("检查下位机状态...", 5)
         st = self.latest_status
-        if st and st.is_alarm:
-            report("存在历史报警，下发复位...", 8)
-            self.send_clear()
-            time.sleep(0.1)
+        if st and (st.is_estop or st.is_alarm):
+            return SortingTaskResult(False, task_id, is_estop=st.is_estop,
+                                     message="下位机处于报警或急停状态，请先检查并手动复位",
+                                     status=st)
+        if cancel_token and cancel_token():
+            return SortingTaskResult(False, task_id, is_aborted=True, message="任务已停止")
 
         # 2. 下发运动坐标
         report(f"下发目标坐标 X={target_x_mm:.2f}mm, Y={target_y_mm:.2f}mm...", 15)
-        ok = self.send_move(task_id, target_x_mm, target_y_mm, timeout_ms=int(timeout_s * 1000))
+        ok = self.send_move(task_id, target_x_mm, target_y_mm, timeout_ms=int(timeout_s * 1000),
+                            auto_pick=auto_pick)
         if not ok:
-            report("下发运动指令未收到 ACK 响应！", 15)
+            # An earlier attempt may have reached the firmware even without an ACK.
+            self.send_cancel(task_id)
+            report("运动指令被拒绝或未确认，已请求取消任务", 15)
             return SortingTaskResult(
                 success=False,
                 task_id=task_id,
-                message="下发运动指令超时未收到 ACK 应答",
+                message="运动指令被拒绝或未确认，已请求取消任务",
                 status=self.latest_status
             )
 
@@ -912,7 +1031,8 @@ class IntelligentSortingClient(SortingClientBase):
             time.sleep(0.05)
 
         if not reached_pick:
-            report("前往取件点超时或未就绪！", 0)
+            self.send_cancel(task_id)
+            report("前往取件点超时或未就绪，已请求取消任务", 0)
             return SortingTaskResult(
                 success=False,
                 task_id=task_id,
@@ -938,7 +1058,11 @@ class IntelligentSortingClient(SortingClientBase):
                     status=self.latest_status
                 )
 
-        self.send_permit(task_id)
+        if (cancel_token and cancel_token()) or not self.send_permit(task_id, auto_pick=auto_pick):
+            self.send_cancel(task_id)
+            return SortingTaskResult(False, task_id, is_aborted=True,
+                                     message="抓取许可未授权或未确认，已请求取消任务",
+                                     status=self.latest_status)
 
         # 5. 等待抓取、运送、放置及最终完结
         report("执行下潜抓取与运送放置...", 50)

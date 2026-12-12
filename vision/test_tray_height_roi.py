@@ -9,7 +9,9 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
@@ -200,15 +202,33 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertEqual(defaults["roi_test"], "conservative")
         self.assertFalse(defaults["mask_outside_roi"])
 
+    def fixed_tray_frame(self, svc):
+        corners = np.float32([self.pixel(x, y, 0) for x, y in [(0, 160), (160, 160), (160, 0), (0, 0)]])
+        self.cal.configure_tray({"fixed_px": {"corners": corners.tolist(), "image_size": [640, 480]},
+                                 "focal_px": 220, "origin_mm": [0, 0], "min_area_ratio": 0.08})
+        frame = np.zeros_like(self.frame)
+        cv2.fillConvexPoly(frame, np.int32(corners.round()), (240, 240, 240))
+        svc._running = True
+        svc._grabber = SimpleNamespace(observation_generation=1, stale_s=2.0, observation_time=0.0)
+        return frame
+
+    def packets(self, svc, frames):
+        camera = svc._grabber
+        camera.observation_time = time.monotonic()
+        return [(f, i, camera.observation_time, camera.observation_generation) for i, f in enumerate(frames, 1)]
+
     def test_conservative_scan_keeps_candidates_but_only_publishes_interior(self):
         from MessegeCenter.topics import TOPIC_VISION_TARGET
         from UI.planner import SorterPlanner
 
         det, svc = self.make([self.box(80, 80), self.box(80, 158), self.box(80, -10)],
                              mode="conservative", height=None, hard_drop_roi_overlap=0.95)
-        self.cal.tray_status.update(ok=True, live=True)
-        svc.get_fresh_frames = lambda *args, **kwargs: [self.frame, self.frame]
-        with patch.object(self.cal, "update_tray"), patch.object(svc.bus, "publish") as publish:
+        frame = self.fixed_tray_frame(svc)
+        self.assertTrue(self.cal.tray_status["fixed"])
+        self.assertFalse(self.cal.tray_status["verified"])
+        self.assertFalse(svc.validate_auto_pick(det.detect_fast(frame)[0])[0])
+        svc._grabber.fresh_observations = lambda *args, **kwargs: self.packets(svc, [frame, frame])
+        with patch.object(svc.bus, "publish") as publish:
             targets, _ = svc.scan(n_frames=2)
         allowed = [t for t in targets if t.auto_pick_allowed]
         pending = [t for t in targets if not t.auto_pick_allowed]
@@ -216,7 +236,7 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertEqual(len(pending), 2)
         publish.assert_called_once_with(TOPIC_VISION_TARGET, allowed, sender="vision")
         self.assertEqual(svc.last_scan["pending_targets"], 2)
-        np.testing.assert_array_equal(det.engine.frames[-1], self.frame)
+        np.testing.assert_array_equal(det.engine.frames[-1], frame)
         planner = SorterPlanner()
         self.assertIsNone(planner.pick_next(pending))
         self.assertIs(planner.pick_next(pending + allowed), allowed[0])
@@ -225,14 +245,72 @@ class TestHeightAwareROI(unittest.TestCase):
 
     def test_conservative_scan_clears_stale_roi(self):
         det, svc = self.make([self.box(80, 80)], mode="conservative")
-        self.cal.tray_status.update(ok=True, live=True)
-        with patch.object(self.cal, "update_tray"):
-            self.assertTrue(svc.detect_now(self.frame)[0].auto_pick_allowed)
-            self.cal.tray_status.update(ok=False)
-            target = svc.detect_now(self.frame)[0]
+        frame = self.fixed_tray_frame(svc)
+        svc._grabber.fresh_observations = lambda *args, **kwargs: self.packets(svc, [frame, frame])
+        old = svc.scan(n_frames=2)[0][0]
+        self.assertTrue(svc.validate_auto_pick(old)[0])
+        lost = np.zeros_like(frame)
+        # One late good frame may restore current observation, but cannot authorize this mixed batch.
+        svc._grabber.fresh_observations = lambda *args, **kwargs: self.packets(svc, [lost, frame])
+        target = svc.scan(n_frames=2)[0][0]
         self.assertFalse(target.auto_pick_allowed)
-        self.assertEqual(target.auto_pick_reason, "roi_unavailable")
+        self.assertFalse(svc.validate_auto_pick(old)[0])
+        self.assertEqual(target.auto_pick_reason, "tray_observation_lost")
         self.assertIsNotNone(det.roi)  # 旧框仍可用作参考，不能充当实时托盘内框
+
+    def test_continuous_move_and_occlusion_revoke_queued_target(self):
+        from MessegeCenter.topics import TOPIC_VISION_TARGET
+
+        _, svc = self.make([self.box(80, 80)], mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        moved = np.roll(frame, 20, axis=1)
+        lost = np.zeros_like(frame)
+        received = []
+        checks = []
+        cases = iter((frame, moved, frame, lost))
+
+        def get_packet(after_seq, _timeout):
+            if after_seq in (1, 2, 3, 4):
+                checks.append(svc.validate_auto_pick(received[0]))
+            image = next(cases, None)
+            if image is None:
+                svc._stop.set()
+                return None
+            data = self.packets(svc, [image])[0]
+            return data[0], after_seq + 1, data[2], data[3]
+
+        def publish(topic, target, **_):
+            if topic == TOPIC_VISION_TARGET:
+                received.append(target)
+
+        svc._grabber.wait_observation = get_packet
+        with patch.object(svc, "self_check"), patch.object(svc, "_heartbeat"), patch.object(svc.bus, "publish", side_effect=publish):
+            svc._worker_loop()
+        self.assertEqual(len(received), 2)
+        self.assertEqual(checks, [(True, ""), (False, "tray_position_mismatch"),
+                                  (False, "tray_authorization_revoked"), (False, "tray_observation_lost")])
+        visible = svc.get_latest_frame_and_targets()[1]
+        self.assertEqual(visible[0].auto_pick_reason, "tray_observation_lost")
+        self.assertTrue(self.cal.tray_status["ok"])
+        self.assertFalse(self.cal.tray_status["verified"])
+
+    def test_queued_proof_expires_and_cannot_survive_camera_generation_change(self):
+        _, svc = self.make([self.box(80, 80)], mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        evidence, reason = svc._update_tray([frame], packets=self.packets(svc, [frame]), grabber=svc._grabber)
+        targets = svc.detector.detect_fast(frame)
+        svc._stamp_pick(targets, evidence, reason)
+        target = targets[0]
+        with svc.auto_pick_write_guard(target) as check:
+            self.assertEqual(check, (True, ""))
+        with patch("vision.service.time.monotonic", return_value=evidence["deadline"] + 0.01):
+            self.assertFalse(svc.validate_auto_pick(target)[0])
+        svc._grabber.observation_generation += 1
+        svc._update_tray([frame], packets=self.packets(svc, [frame]), grabber=svc._grabber)
+        self.assertEqual(svc.validate_auto_pick(target), (False, "tray_observation_lost"))
+        smaller = frame[::2, ::2]
+        _, reason = svc._update_tray([smaller], packets=self.packets(svc, [smaller]), grabber=svc._grabber)
+        self.assertEqual(reason, "tray_resolution_mismatch")
 
     def test_conservative_hsv_fallback_is_pending(self):
         from MessegeCenter.topics import VisionTarget

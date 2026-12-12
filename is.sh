@@ -3,8 +3,8 @@
 C=${CONTAINER:-intelligentstoring}
 D="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-help}" in
-  start|web)  # 统一网页调试台 :8090 (视觉/流程/通讯/完整); 比赛模式下应先关闭
-              shift; docker exec -it $C bash -lc "cd /app && python3 tools/vision_tool.py web $*" ;;
+  start|web)  # 统一网页调试台，默认 127.0.0.1:8090；比赛模式下应先关闭
+              shift; docker exec -it -w /app "$C" python3 tools/vision_tool.py web "$@" ;;
   shell)      docker exec -it $C bash -c 'cd /app && exec bash' ;;
   log)        docker exec $C tail -f /tmp/run_main.log ;;
   stop)       docker exec $C bash -c 'pkill -f "[r]un_competition.py"; pkill -f "[v]ision_tool"' 2>/dev/null; echo "程序已停止" ;;

@@ -94,7 +94,7 @@ def validate_candidate(cid, *, force=False):
             if not engine.is_ready:
                 raise ValueError(f'BPU 加载失败: {engine.last_error}')
             report['performance'] = benchmark(engine, images)
-            cm.step(4, '计算回归集类别正确率')
+            cm.step(4, '评估独立回归集的检测框和类别')
             from tools.model_dataset import evaluate_regression, regression_failure, regression_passes
             report['regression'] = evaluate_regression(
                 engine, cm._abs_dir(gate['regression_dir']), names)
