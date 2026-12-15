@@ -133,6 +133,8 @@ class SorterPlanner(PlannerBase):
         """返回 None = 可以抓; 否则返回不建议现在抓的原因 (调用方决定抖料重扫还是硬抓)。"""
         if target is None:
             return "无目标"
+        if not getattr(target, "auto_pick_allowed", True):
+            return "禁止自动抓取: " + (getattr(target, "auto_pick_reason", "") or "托盘归属待确认")
         if target.confidence < self.commit_conf:
             return f"置信度低 {target.confidence:.2f}"
         worst = max((self._iou(target.bbox, o.bbox) for o in targets if o is not target), default=0.0)
@@ -149,7 +151,9 @@ class SorterPlanner(PlannerBase):
         blocked: 同一位置反复失败 (可能不可达/卡住) 的像素位置, 永不再选; 全被 blocked 时返回 None。
         """
         blocked = blocked or []
-        targets = [t for t in (targets or []) if not any(
+        # 硬限制：不能像低置信度一样在重试耗尽后退回最高分候选。
+        targets = [t for t in (targets or []) if getattr(t, "auto_pick_allowed", True)]
+        targets = [t for t in targets if not any(
             math.hypot(t.u_pixel - u, t.v_pixel - v) < blocked_radius_px for u, v in blocked)]
         if not targets:
             return None

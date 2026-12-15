@@ -1,0 +1,8 @@
+{
+  "id": "6cdfa879",
+  "sha256": "6cdfa8794d83d8f96d323e3d33cfc11fe9f95fe535f44c2d24f8b4267c0f8b09",
+  "promoted_at": "2026-12-06T14:05:52+08:00",
+  "backup_id": "20261206-140551",
+  "bin": "model.bin",
+  "onnx": "model.onnx"
+}

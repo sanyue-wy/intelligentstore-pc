@@ -92,7 +92,11 @@ class FlowDebug:
         except Exception as e:
             return {"ok": False, "error": "选件异常: %s" % e}
         if chosen is None:
+            if any(not getattr(t, "auto_pick_allowed", True) for t in self.targets):
+                return {"ok": False, "error": "无可抓目标，待确认候选禁止自动抓取"}
             return {"ok": False, "error": "无可抓目标 (可能都不可达/重叠)"}
+        if not getattr(chosen, "auto_pick_allowed", True):
+            return {"ok": False, "error": "托盘归属待确认，禁止自动抓取"}
         x = getattr(chosen, "x_mm", None)
         y = getattr(chosen, "y_mm", None)
         if x is None or y is None:

@@ -1,43 +1,15 @@
 #!/usr/bin/env python3
 """
-一键模型转换: 训练好的 YOLOv8 .pt  ->  RDK X5 BPU .bin  (同步类别、校验精度、自动切换)
+从训练好的 YOLOv8 .pt 生成 RDK X5 模型候选。
 
-====================== 板上用法 (推荐: SSH 进 X5, 换 .pt, 一条命令) ======================
-    1. 把训练好的 best.pt 覆盖 vision/models/best.pt (文件名随意, 取 models/ 里最新的 .pt)
-    2. ./convert.sh
-       -> 板上导出 ONNX、与 .pt 逐框对拍、同步 classes.json, 立即可用 (CPU 推理)
-       -> 自动把 ONNX + 校准数据发给笔记本 (WSL) 编译, 取回 .bin, 板上与 ONNX 对比, 一致就切到 BPU
-    笔记本只需一次性配置 (见 tools/GUIDE.md "笔记本编译机"):
-       ./convert.sh --setup-remote 用户名@笔记本IP            (Windows + WSL, 默认)
-       ./convert.sh --setup-remote 用户名@笔记本IP --remote-type linux
-    为什么要笔记本: 地瓜编译器 hb_mapper 只有 x86_64 版本 (pip 包 rdkx5-yolo-mapper 只提供
-    manylinux x86_64 wheel), ARM 的 X5 上无法编译。笔记本不在线时停在 ONNX, 下次再 ./convert.sh 补编译。
+    ./convert.sh tools/build/incoming/best.pt --candidate-only --calib 图片目录
+    ./convert.sh --setup-remote 用户名@笔记本IP
+    ./convert.sh --list-candidates
 
-====================== 电脑上用法 (x86 Linux / WSL 直接编译) ======================
-    python3 tools/convert_model.py best.pt --calib 现场图片目录 --deploy root@192.168.1.10:/板上工程目录
-    python3 tools/convert_model.py best.pt --onnx-only
-
-步骤 (每一步失败都会停下并说明原因):
-    1. 读 .pt 的类别名, 检查任务类型/类别数
-    2. 按地瓜官方 Model Zoo 方式导出 "6 头" ONNX (每个 stride: cls(1,H,W,nc) + bbox(1,H,W,64), NHWC)
-    3. ONNX 解码 与 ultralytics 原生预测逐框对拍
-    4. 同步 vision/classes.json (顺序跟模型走, 已有中文名/颜色/高度保留) 和 tools/data.yaml
-    5. 判定 (下面 6~9 步的度量) —— **判定通过之前不碰 vision/models 任何文件**
-    6. 用真实现场图片生成量化校准数据 (letterbox114 -> RGB -> CHW uint8);
-       有 dataset/hard_cases 时优先抽取并尽量每类覆盖, 上限/下限见 tools/convert_config.json
-    7. 编译: 本机 hb_mapper / OE docker / 远程笔记本 (march=bayes-e, nv12, data_scale=1/255)
-    8. 解析余弦相似度, < cosine_min (默认 0.99) 则**默认不部署** (--force 可强制)
-    9. 有 BPU 时与 ONNX 结果对比, 一致率 < consistency_min (默认 0.85) 同样不部署
-   10. 判定通过后才动 vision/models: 旧模型移到 models/old/, 放入 ONNX/.bin 与元数据
-   11. --deploy 时 scp 到板子 (电脑上用)
-
-    判定不通过时: 一个文件都不写/不移动, 打印 "仍在使用上一版模型: <路径>" 后退出 (码 3)。
-    这样不会出现 "旧模型已移走、新模型未部署" 的空档。
-    阈值全部走 tools/convert_config.json, 并可用环境变量覆盖:
-      calib_max_images=IS_CALIB_MAX  calib_min_images=IS_CALIB_MIN
-      cosine_min=IS_COSINE_MIN       consistency_min=IS_CONSISTENCY_MIN
-
-imgsz 默认取 vision_config.json 的相机分辨率 (640x480 -> 480 640, 无灰边, 比 640x640 少 25% 计算)。
+完整转换导出六头 ONNX、与源模型对拍、生成待审类别、校准并编译 BPU .bin。
+输出放在 tools/build/candidates/，编译门禁失败退出码为 3。
+设置页或 CLI 可继续审批、板端验证、上线与回滚，详见 tools/QUICKSTART.md。
+imgsz 默认按 vision_config.json 的相机宽高计算。
 """
 from __future__ import annotations
 
@@ -47,12 +19,13 @@ import glob
 import json
 import os
 import platform
+from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import io
 
 import cv2
@@ -74,6 +47,36 @@ DEFAULT_DOCKER = "openexplorer/ai_toolchain_ubuntu_20_x5_cpu:v1.2.8"
 IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 ON_BOARD = platform.machine().lower() in ("aarch64", "arm64")
 TOTAL_STEPS = 9
+
+# ---------------------------------------------------------------------------
+# 纯形状模型 (best_1121, 8 类) 的默认元数据。
+#   shape_cn          = 英文规范形状键, 继续作为 category 第一段 / UI 映射口径;
+#   shape_display_cn  = 大屏中文显示名, 只在纯形状模式拼 label 用;
+#   color             = 强制颜色 (纯形状必须为 None, 颜色交给 HSV 投票)。
+# height_mm 先给 30, 上板后用游标卡尺实测再改。
+# 注意: triangular_prism 的 shape_cn 对齐现役 23 类的 "tri_prism",
+#       保证新旧模型 category 口径不分裂 (见 UI/planner.py 与 vision/GUIDE.md)。
+# ---------------------------------------------------------------------------
+PURE_SHAPE_DEFAULTS = {
+    "tetrahedron": {"shape_cn": "tetrahedron", "shape_display_cn": "四面体", "height_mm": 30},
+    "hollow_cube": {"shape_cn": "hollow_cube", "shape_display_cn": "镂空立方体",
+                    "height_mm": 30, "thin_wall": True},
+    "cylinder": {"shape_cn": "cylinder", "shape_display_cn": "圆柱", "height_mm": 30},
+    "regular_hexagonal_prism": {"shape_cn": "regular_hexagonal_prism",
+                                "shape_display_cn": "正六棱柱", "height_mm": 30},
+    "triangular_prism": {"shape_cn": "tri_prism", "shape_display_cn": "三棱柱", "height_mm": 30},
+    "triangular_pyramid": {"shape_cn": "triangular_pyramid",
+                           "shape_display_cn": "三棱锥", "height_mm": 30},
+    "hemisphere": {"shape_cn": "hemisphere", "shape_display_cn": "半球", "height_mm": 30},
+    "cone": {"shape_cn": "cone", "shape_display_cn": "圆锥", "height_mm": 30},
+}
+
+# color_names 为空串时补默认中文色名 (不覆盖现场已填的自定义值)。
+DEFAULT_COLOR_NAMES = {
+    "red": "红色", "orange": "橙色", "yellow": "黄色", "green": "绿色",
+    "light_blue": "浅蓝", "blue": "蓝色", "purple": "紫色",
+    "black": "黑色", "white": "白色", "gray": "灰色",
+}
 
 
 def step(n, msg):
@@ -149,8 +152,11 @@ GATE_ENV = {"calib_max_images": "IS_CALIB_MAX", "calib_min_images": "IS_CALIB_MI
             "cosine_min": "IS_COSINE_MIN", "consistency_min": "IS_CONSISTENCY_MIN"}
 GATE_DEFAULTS = {"calib_max_images": 200, "calib_min_images": 20,
                  "cosine_min": 0.99, "consistency_min": 0.85,
+                 "regression_min_images": 20, "regression_precision_min": 0.90,
+                 "regression_recall_min": 0.90, "regression_iou_min": 0.50,
                  "hard_cases_dir": "dataset/hard_cases", "regression_dir": "dataset/regression"}
-GATE_FLOAT = ("cosine_min", "consistency_min")
+GATE_FLOAT = ("cosine_min", "consistency_min", "regression_precision_min",
+              "regression_recall_min", "regression_iou_min")
 #: 写进模型旁 json 时由本脚本维护的字段; 其它字段 (别人加的) 原样保留
 META_KEYS = {"names", "imgsz", "source_pt", "source_sha256", "created", "layout", "input",
              "cosine", "bpu_check", "regression", "decision"}
@@ -158,11 +164,11 @@ META_KEYS = {"names", "imgsz", "source_pt", "source_sha256", "created", "layout"
 
 def load_gate_cfg(path=None):
     """门禁阈值: 默认值 -> 配置文件 -> 环境变量 (环境变量优先)。纯读配置, 不联网。"""
-    cfg = dict(GATE_DEFAULTS)
+    cfg = {**GATE_DEFAULTS, "require_board_validation": True}
     try:
         with open(path or CONVERT_CFG, encoding="utf-8") as f:
             raw = json.load(f)
-        for k in GATE_DEFAULTS:
+        for k in cfg:
             if raw.get(k) is not None:
                 cfg[k] = raw[k]
     except FileNotFoundError:
@@ -228,6 +234,8 @@ def decide(cfg, m):
         else:
             reasons.append(f"余弦相似度 {cosine:.4f} < {cfg['cosine_min']}")
     cons = m.get("consistency")
+    if cfg.get("require_board_validation") is True and (cons is None or m.get("bpu_load_ok") is None):
+        reasons.append("未做板端验证")
     if cons is None:
         notes.append("未做 BPU/ONNX 一致率检查")
     elif cons < cfg["consistency_min"]:
@@ -240,7 +248,7 @@ def decide(cfg, m):
 
 
 def scan_hard_cases(d):
-    """dataset/hard_cases: 子目录名当类别名 -> {类名: [图片]}; 顶层散图归入 ""。没有目录返回 {}。"""
+    """Group hard cases by their saved labels or legacy class directory."""
     if not d or not os.path.isdir(d):
         return {}
     out = {}
@@ -249,8 +257,16 @@ def scan_hard_cases(d):
         if fs:
             out[os.path.basename(sd)] = fs
     top = [f for f in list_images(d) if os.path.dirname(f) == os.path.normpath(d)]
-    if top:
-        out.setdefault("", []).extend(top)
+    from tools.model_dataset import targets
+    from tools.model_candidates import CandidateError
+    for image in top:
+        try:
+            rows = targets(Path(image)) or []
+        except (ValueError, OSError, CandidateError):
+            rows = []
+        labels = sorted({r['name'] for r in rows if r['name']})
+        for label in labels or ['']:
+            out.setdefault(label, []).append(image)
     return out
 
 
@@ -409,7 +425,8 @@ def apply_classes(names, no_sync=False):
     added, unused = sync_classes(names)
     print("  classes.json 同步完成 (原文件备份为 classes.json.bak)")
     if added:
-        warn(f"新类别 {added} 已用默认元数据补齐: 请在 classes.json 填 shape_cn(中文名)/color/height_mm")
+        warn(f"新类别 {added} 已用默认元数据补齐: 请在 classes.json 填 "
+             f"shape_cn(英文形状键)/shape_display_cn(中文名)/height_mm (color 保持 null)")
     if unused:
         print(f"  模型中已不存在的类别移到 _unused_classes: {unused}")
 
@@ -493,18 +510,22 @@ def verify_onnx(pt, onnx_path, names, images, conf=0.35):
     return tot, hit
 
 
-def verify_bin(bin_path, onnx_path, names, images, conf=0.35):
+def verify_bin(bin_path, onnx_path, names, images, conf=0.35, *, profile=None):
     """板上: BPU .bin 与 ONNX 结果对比 (量化误差 + 前处理 NV12 是否正确)。"""
     from vision.yolo_engine import YoloEngine
-    eb = YoloEngine(model_path=bin_path, class_names=names, conf_thresh=conf, backend="bpu")
+    options = {'conf_thresh': conf, **(profile or {})}
+    eb = YoloEngine(model_path=bin_path, class_names=names, backend="bpu", **options)
     if not eb.is_ready:
         return None, f"BPU 加载失败: {eb.last_error}"
-    eo = YoloEngine(model_path=onnx_path, class_names=names, conf_thresh=conf, backend="onnx")
+    eo = YoloEngine(model_path=onnx_path, class_names=names, backend="onnx", **options)
     if not eo.is_ready:
         return None, f"ONNX 加载失败: {eo.last_error}"
     tot = hit = 0
     ms = []
+    from tools.model_candidates import require_write
+    from tools.model_dataset import compare, detection_rows
     for f in images[:10]:
+        require_write()
         img = cv2.imread(f)
         if img is None:
             continue
@@ -512,7 +533,7 @@ def verify_bin(bin_path, onnx_path, names, images, conf=0.35):
         ms.append(sum(eb.last_ms.values()))
         b = eo.infer(img)
         tot += max(len(a), len(b))
-        hit += _match(a, b, 0.7)
+        hit += compare(detection_rows(img, b), detection_rows(img, a), iou_threshold=0.7)[0]
     return (tot, hit, float(np.mean(ms)) if ms else 0.0), ""
 
 
@@ -546,22 +567,82 @@ def run_regression(onnx_path, names, reg_dir=None):
 
 
 # ============================================================================ 4. 类别同步
+def _class_lookup_key(c):
+    """旧条目按类名匹配; 兼容历史文件里 name 缺失、id 直接写成字符串的情况。"""
+    name = c.get("name")
+    if isinstance(name, str) and name:
+        return name
+    cid = c.get("id")
+    if isinstance(cid, str) and cid:
+        return cid
+    return None
+
+
+def _build_synced_entry(name, idx, old=None):
+    """按纯形状方案生成一条 classes.json 条目。
+
+    保留旧条目里的人工元数据 (shape_cn / shape_display_cn / height_mm /
+    proj_h_mm / thin_wall), 但强制 color=None 并去掉 model_color —— 颜色一律
+    交给 HSV 投票, 不能再从类名里带出来。
+    """
+    old = old or {}
+    default = PURE_SHAPE_DEFAULTS.get(name, {})
+    entry = {
+        "id": int(idx),
+        "name": str(name),
+        "shape_cn": old.get("shape_cn") or default.get("shape_cn") or str(name),
+    }
+    disp = old.get("shape_display_cn") or default.get("shape_display_cn")
+    if disp:
+        entry["shape_display_cn"] = str(disp)
+    entry["color"] = None
+    entry["height_mm"] = old.get("height_mm", default.get("height_mm", 30))
+    for k in ("proj_h_mm", "thin_wall"):
+        if k in old:
+            entry[k] = old[k]
+        elif k in default:
+            entry[k] = default[k]
+    return entry
+
+
 def sync_classes(names):
     data = {}
     if os.path.exists(CLASSES_JSON):
         with open(CLASSES_JSON, "r", encoding="utf-8") as f:
             data = json.load(f)
         shutil.copy(CLASSES_JSON, CLASSES_JSON + ".bak")
-    old = {c["id"]: c for c in data.get("classes", []) if isinstance(c, dict)}
-    old.update({c["id"]: c for c in data.get("_unused_classes", []) if isinstance(c, dict) and c["id"] not in old})
-    new_list, added = [], []
-    for n in names:
-        if n in old:
-            new_list.append(old[n])
-        else:
+    old = {}
+    for c in data.get("classes", []):
+        if isinstance(c, dict):
+            key = _class_lookup_key(c)
+            if key is not None:
+                old[key] = c
+    for c in data.get("_unused_classes", []):
+        if isinstance(c, dict):
+            key = _class_lookup_key(c)
+            if key is not None and key not in old:
+                old[key] = c
+
+    new_list, added, used_keys = [], [], set()
+    for idx, n in enumerate(names):
+        n = str(n)
+        prev = old.get(n)
+        if prev is None:
             added.append(n)
-            new_list.append({"id": n, "shape_cn": n, "color": None, "height_mm": 30})
-    unused = [c for k, c in old.items() if k not in names]
+        else:
+            used_keys.add(n)
+        new_list.append(_build_synced_entry(n, idx, prev))
+
+    # 顶层色名: 只补空串/缺失, 不覆盖现场已经填好的自定义值。
+    color_names = data.get("color_names")
+    if not isinstance(color_names, dict):
+        color_names = {}
+    for k, v in DEFAULT_COLOR_NAMES.items():
+        if not color_names.get(k):
+            color_names[k] = v
+    data["color_names"] = color_names
+
+    unused = [c for k, c in old.items() if k not in used_keys]
     data["classes"] = new_list
     if unused:
         data["_unused_classes"] = unused
@@ -569,7 +650,8 @@ def sync_classes(names):
         del data["_unused_classes"]
     write_json(CLASSES_JSON, data)
     try:
-        lines = open(DATA_YAML, encoding="utf-8").read().split("names:")[0]
+        with open(DATA_YAML, encoding="utf-8") as f:
+            lines = f.read().split("names:")[0]
         with open(DATA_YAML, "w", encoding="utf-8") as f:
             f.write(lines + "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(names)))
     except Exception:
@@ -673,6 +755,15 @@ def run_compiler_local(ws, mode, image):
         die(f"docker 编译失败 (镜像 {image} 是否已 docker load?), 日志见 {ws}")
 
 
+def compiler_records(ws):
+    log = next(Path(ws).rglob('hb_mapper_makertbin.log'), None)
+    if log is None:
+        return {'bpu_records': None, 'cpu_fallback': None}
+    records = re.findall(r'^\S+\s+(BPU|CPU)\s+(?:id\(\d+\)|--)\s+',
+                         log.read_text(encoding='utf-8', errors='replace'), re.MULTILINE)
+    return {'bpu_records': records.count('BPU'), 'cpu_fallback': records.count('CPU')}
+
+
 def parse_cosine(ws):
     """
     从 hb_mapper 日志取每个模型输出的余弦相似度。
@@ -740,6 +831,8 @@ def _ssh_base(cfg):
          "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/.cvt_ssh_%r@%h_%p",
          "-o", "ControlPersist=600", "-o", "StrictHostKeyChecking=accept-new",
          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15"]
+    if os.environ.get("IS_SSH_BATCH") == "1":
+        c += ["-o", "BatchMode=yes"]
     if os.path.exists(SSH_KEY):
         c += ["-i", SSH_KEY]
     return c + [cfg["remote"]]
@@ -782,7 +875,7 @@ def remote_probe(cfg, timeout=25):
 
 
 def run_compiler_remote(ws, cfg, prefix):
-    job = f"{cfg.get('remote_dir') or '~/rdk_convert'}/{prefix}"
+    job = f"{cfg.get('remote_dir') or '~/rdk_convert'}/{prefix}-{os.urandom(8).hex()}"
     print(f"  编译机: {cfg['remote']} ({cfg.get('remote_type')}) 工作目录 {job}")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -841,7 +934,7 @@ def cmd_setup_remote(a):
     print("  " + out.replace("\n", "\n  "))
     if not good:
         die("连不上编译机。检查: 笔记本和板子同一网络 / Windows 已开启 OpenSSH Server / 防火墙放行 22 端口 / "
-            "WSL 已安装 (Windows 模式)。详见 tools/GUIDE.md")
+            "WSL 已安装 (Windows 模式)。详见 tools/QUICKSTART.md")
     if not has_hb:
         if a.install_remote:
             print("在笔记本 WSL 里安装 rdkx5-yolo-mapper ...")
@@ -870,7 +963,7 @@ def main():
     ap.add_argument("--name", default="", help="输出模型名前缀, 默认取 .pt 文件名")
     ap.add_argument("--onnx-only", action="store_true", help="只导出并验证 ONNX")
     ap.add_argument("--force", action="store_true",
-                    help="即使已转换过也重新转换; 并绕过部署门禁 (余弦/一致率不达标也强制部署)")
+                    help="仅绕过余弦/一致率数值门禁，仍需审批和实测")
     ap.add_argument("--compiler", choices=["auto", "local", "docker", "remote", "none"], default="auto",
                     help="auto: x86 上本机 hb_mapper > docker; ARM 板上 = remote (已配置时)")
     ap.add_argument("--docker-image", default=os.environ.get("OE_DOCKER_IMAGE", DEFAULT_DOCKER))
@@ -886,8 +979,8 @@ def main():
                     help="按通道量化 (官方支持, bbox/DFL 头各通道数值范围差异大时通常明显提升余弦相似度)")
     ap.add_argument("--cal-type", default="default", choices=["default", "max", "kl", "mix"])
     ap.add_argument("--opt", default="O3")
-    ap.add_argument("--deploy", default=os.environ.get("BOARD", ""),
-                    help="(电脑上用) 部署到板子: 用户@IP:板上工程根目录")
+    ap.add_argument("--deploy", default="",
+                    help="旧参数，自动部署已停用")
     ap.add_argument("--no-sync-classes", action="store_true")
     ap.add_argument("--dry-run", action="store_true",
                     help="只做只读门禁判定 (不导出/不编译, 不写 vision/models 下任何文件) 并退出")
@@ -900,7 +993,62 @@ def main():
                     help="[仅 --dry-run] 用模拟的余弦相似度 V 代替待编译的值 (不产生实测数据)")
     ap.add_argument("--assume-consistency", type=float, default=None, metavar="V",
                     help="[仅 --dry-run] 用模拟的 BPU/ONNX 一致率 V 代替待编译的值 (不产生实测数据)")
+    ops = ap.add_mutually_exclusive_group()
+    ops.add_argument('--candidate-only', action='store_true', help='仅生成候选（也是默认行为）')
+    ops.add_argument('--list-candidates', action='store_true')
+    ops.add_argument('--promote', metavar='ID')
+    ops.add_argument('--rollback', metavar='BACKUP_ID')
+    ops.add_argument('--validate', metavar='ID')
+    ops.add_argument('--import-candidate', metavar='ZIP')
+    ops.add_argument('--review-classes', metavar='ID')
+    ops.add_argument('--save-classes', metavar='ID')
+    ops.add_argument('--approve', metavar='ID')
+    ops.add_argument('--list-backups', action='store_true')
+    ap.add_argument('--classes-file', type=Path)
+    ap.add_argument('--confirm-diff', action='store_true')
     a = ap.parse_args()
+    from tools import model_candidates as candidates
+    if a.list_candidates:
+        print(json.dumps(candidates.summaries(), ensure_ascii=False, indent=2))
+        return
+    if a.list_backups:
+        print(json.dumps(candidates.backups(), ensure_ascii=False, indent=2))
+        return
+    if a.import_candidate:
+        from tools.candidate_import import import_candidate, MAX_ZIP
+        package = Path(a.import_candidate)
+        if not package.is_file() or not 0 < package.stat().st_size <= MAX_ZIP:
+            die('候选 ZIP 不存在或大小超出限制')
+        print(import_candidate(package).name)
+        return
+    if a.review_classes:
+        print(json.dumps(candidates.details(a.review_classes), ensure_ascii=False, indent=2))
+        return
+    if a.save_classes:
+        if not a.classes_file:
+            ap.error('--save-classes 需要 --classes-file')
+        candidates.require_write()
+        data = candidates.read(a.classes_file)
+        candidates.review(a.save_classes, data.get('classes'))
+        return
+    if a.approve:
+        if not a.confirm_diff:
+            ap.error('--approve 需要 --confirm-diff')
+        candidates.review(a.approve, approve=True)
+        return
+    if a.promote:
+        print(candidates.promote_candidate(candidates.candidate(a.promote), force=a.force))
+        return
+    if a.rollback:
+        print(candidates.rollback(a.rollback))
+        return
+    if a.validate:
+        from tools.candidate_validation import validate_candidate
+        sys.exit(0 if validate_candidate(a.validate, force=a.force) else 3)
+    if a.deploy and not a.candidate_only and not a.dry_run:
+        die('--deploy 已停用：请导入候选，在板端审批、验证后上线')
+    if not a.dry_run:
+        candidates.require_write()
 
     if a.setup_remote is not None:
         if a.setup_remote != "__cfg__":
@@ -918,25 +1066,17 @@ def main():
         pt = pts[0]
     if not os.path.isfile(pt):
         die(f"找不到 {pt}")
-    if ON_BOARD and os.path.dirname(pt) != MODELS:
-        dst = os.path.join(MODELS, os.path.basename(pt))
-        os.makedirs(MODELS, exist_ok=True)
-        shutil.copy2(pt, dst)
-        print(f"  已复制到 {dst}")
-        pt = dst
-    sha = sha16(pt)
+    full_sha = candidates.digest(Path(pt))
+    sha = full_sha[:16]
     h, w = a.imgsz or default_imgsz()
     if h % 32 or w % 32:
         die("imgsz 必须是 32 的倍数")
     name = a.name or os.path.splitext(os.path.basename(pt))[0]
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,127}', name):
+        die('模型名前缀格式无效，请用 --name 指定字母、数字、点、下划线或连字符')
     prefix = f"{name}_bayese_{w}x{h}_nv12"
-    onnx_dst = os.path.join(MODELS, f"{name}_{w}x{h}.onnx")
-    bin_dst = os.path.join(MODELS, prefix + ".bin")
     ws = os.path.join(ROOT, "tools", "build", prefix)
 
-    from vision.yolo_engine import load_model_manifest
-    have_onnx = os.path.exists(onnx_dst) and load_model_manifest(onnx_dst).get("source_sha256") == sha
-    have_bin = os.path.exists(bin_dst) and load_model_manifest(bin_dst).get("source_sha256") == sha
     print(f"源模型 {os.path.relpath(pt, ROOT)}  指纹 {sha}  输入 {h}x{w}"
           f"  ({'ARM 板上' if ON_BOARD else platform.machine()})")
 
@@ -986,10 +1126,6 @@ def main():
         print_decision(d, dry_run=True)
         return
 
-    if have_bin and not a.force and not a.deploy:
-        ok(f"已是最新: {os.path.basename(bin_dst)} 就是由这个 .pt 转换的 (重新转换加 --force)")
-        return
-
     # ------------------------------------------------------------ 决定编译方式
     rcfg = load_remote_cfg(a)
     mode = a.compiler
@@ -1005,15 +1141,15 @@ def main():
     if a.onnx_only:
         mode = "none"
 
-    reuse = have_onnx and not a.force and os.path.exists(os.path.join(ws, "model.onnx"))
-    try:
-        from ultralytics import YOLO  # noqa
-    except Exception as e:
-        if not reuse:
-            die(f"缺 ultralytics/torch ({e})。容器里: deploy/provision_intelligentstoring.sh 会自动安装; "
-                "或 pip install ultralytics onnx")
-    os.makedirs(ws, exist_ok=True)
+    build_root = os.path.join(ROOT, 'tools', 'build')
+    os.makedirs(build_root, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.convert-', dir=build_root) as ws:
+        build_candidate(a, pt, prefix, ws, h, w, full_sha, gate, rcfg, mode)
 
+
+def build_candidate(a, pt, prefix, ws, h, w, full_sha, gate, rcfg, mode):
+    from ultralytics import YOLO
+    from tools import model_candidates as candidates
     images = list_images(a.calib) if a.calib else []
     if not images:
         for d in default_image_dirs():
@@ -1022,7 +1158,7 @@ def main():
                 print(f"  校准/验证图片: {d} ({len(images)} 张)")
                 break
 
-    meta = {"names": [], "imgsz": [h, w], "source_pt": os.path.basename(pt), "source_sha256": sha,
+    meta = {"names": [], "imgsz": [h, w], "source_pt": os.path.basename(pt), "source_sha256": full_sha[:16], "source_pt_sha256": full_sha,
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "layout": "6head cls,bbox NHWC", "input": "nv12 (bin) / rgb float (onnx)"}
 
@@ -1033,74 +1169,41 @@ def main():
     if calib_imgs:
         print(f"  校准图: 选中 {len(calib_imgs)} 张 (上限 {gate['calib_max_images']}, "
               f"下限 {gate['calib_min_images']}); 每类覆盖: {_fmt_per_class(calib_per_class)}")
-    # 类别同步也推迟到判定通过后 (避免"类别已同步但模型未部署")
-    do_sync = not reuse and not a.no_sync_classes
+    step(1, f"读取模型 {os.path.basename(pt)}")
+    y = YOLO(pt)
+    if getattr(y, 'task', 'detect') != 'detect':
+        die(f"只支持检测模型, 当前 task={y.task}")
+    names = [y.names[k] for k in sorted(y.names)]
+    meta['names'] = names
+    print(f"  类别 {len(names)}: {names}")
+    if len(names) == 64:
+        die("类别数恰好 64 时 cls 与 bbox(64 通道) 无法区分, 请加一个占位类重新训练")
+    step(2, f"导出 6 头 ONNX  输入 {h}x{w}")
+    onnx_path = os.path.join(ws, 'model.onnx')
+    export_onnx(pt, names, h, w, onnx_path)
+    step(3, 'ONNX 与源模型对拍')
+    tot, hit = verify_onnx(pt, onnx_path, names, images) if images else (0, 0)
+    onnx_ok = not tot or hit >= 0.95 * tot
+    report = {'source': 'convert', 'onnx_comparison': {'total': tot, 'matched': hit,
+              'ratio': hit / tot if tot else None}, 'cosine': {}, 'cosine_min': None,
+              'bpu_records': None, 'cpu_fallback': None, 'calibration_images': 0}
+    if not tot:
+        warn('没有可对拍的目标，后续板端验证仍是必需步骤')
+    step(4, '生成待审类别')
+    step(5, '准备候选模型')
 
-    if reuse:
-        print("  ONNX 已由这个 .pt 导出过, 跳过 1~5 步, 直接编译")
-        meta.update({k: v for k, v in load_model_manifest(onnx_dst).items() if k in ("names", "created")})
-        names = meta["names"]
-    else:
-        step(1, f"读取模型 {os.path.basename(pt)}")
-        from ultralytics import YOLO
-        y = YOLO(pt)
-        if getattr(y, "task", "detect") != "detect":
-            die(f"只支持检测模型, 当前 task={y.task}")
-        names = [y.names[k] for k in sorted(y.names)]
-        meta["names"] = names
-        print(f"  类别 {len(names)}: {names}")
-        if len(names) == 64:
-            die("类别数恰好 64 时 cls 与 bbox(64 通道) 无法区分, 请加一个占位类重新训练")
+    def save(binary=None, reasons=()):
+        report['gate_reasons'] = list(reasons)
+        dest = candidates.create_candidate(full_sha[:8], onnx_path, binary, meta, report,
+                                           PURE_SHAPE_DEFAULTS, passed=not reasons)
+        if reasons:
+            die(f'候选门禁不通过（{dest.name}）：' + '；'.join(reasons), code=3)
+        ok(f'候选已生成（{dest.name}），下一步：类别审批')
 
-        step(2, f"导出 6 头 ONNX  输入 {h}x{w}" + ("  (ARM CPU 上约 1~3 分钟)" if ON_BOARD else ""))
-        onnx_path = os.path.join(ws, "model.onnx")
-        export_onnx(pt, names, h, w, onnx_path)
-        print("  ->", os.path.relpath(onnx_path, ROOT))
-
-        step(3, "ONNX 解码 与 ultralytics 原生预测 对拍")
-        if images:
-            tot, hit = verify_onnx(pt, onnx_path, names, images)
-            if tot == 0:
-                warn("验证图片上没有检测到目标, 无法对拍 (请用含货物的现场图片)")
-            else:
-                print(f"  一致 {hit}/{tot} 框")
-                if hit < 0.95 * tot:
-                    die("ONNX 解码结果与原模型不一致, 停止 (请把 .pt 和本输出发给维护者)")
-        else:
-            warn("没有图片, 跳过对拍 (板上跑一次 vision_tool check 或比赛流程就会自动存图)")
-
-        step(4, "同步 vision/classes.json / tools/data.yaml")
-        print("  推迟到部署判定通过之后执行 (判定不通过时不动任何文件)")
-
-        step(5, "准备候选模型 (判定通过后才写入 vision/models)")
-        print("  候选 ONNX 在", os.path.relpath(onnx_path, ROOT),
-              "; 判定通过前不动 vision/models 下任何文件")
-
-    if mode == "none":
-        # 只出 ONNX: 同样先判定再落盘 (不部署时不动 vision/models)
-        d = decide(gate, {"force": a.force, "has_bin": False, "onnx_ok": True})
-        if a.onnx_only and not d.deploy:
-            print_decision(d, dry_run=False)
-            sys.exit(3)
-        if do_sync:
-            apply_classes(names, no_sync=False)
-        paths = {"models_dir": MODELS, "onnx_src": os.path.join(ws, "model.onnx"), "onnx_dst": onnx_dst,
-                 "bin_src": None, "bin_dst": None, "keep_sha": sha}
-        r = apply_decision(d, paths, meta)
-        if r["moved"]:
-            print(f"  旧模型移到 models/old/: {r['moved']}")
-        for p in r["written"]:
-            print("  ->", os.path.relpath(p, ROOT))
-        if a.onnx_only:
-            ok(f"已输出 {os.path.relpath(onnx_dst, ROOT)}")
-        else:
-            warn("没有可用的编译器, 停在 ONNX: 程序现在用 ONNX (CPU, 较慢) 推理, 结果正确。")
-            if ON_BOARD:
-                print("  配置笔记本编译机后再运行 ./convert.sh 即可补编译 .bin:\n"
-                      "     ./convert.sh --setup-remote 用户名@笔记本IP")
-            else:
-                print("  安装编译器: pip install rdkx5-yolo-mapper (Ubuntu22/Python3.10) 或 OE docker")
-        print("  重启比赛程序 (执行页「一键重启」) 后生效")
+    if not onnx_ok:
+        save(reasons=['ONNX 解码与源模型对拍未通过'])
+    if mode == 'none':
+        save()
         return
 
     step(6, "生成量化校准数据")
@@ -1159,62 +1262,23 @@ def main():
         if reg:
             meta["regression"] = reg
 
-    step(9, "判定并启用 .bin")
-    from vision.yolo_engine import is_bpu_available
-    tmp = os.path.join(ws, "new.bin")          # 候选 .bin 先放工作区, 判定通过后才进 vision/models
-    shutil.copy(bins[0], tmp)
-    cons, bpu_ok, bpu_err = None, None, ""
-    if ON_BOARD and is_bpu_available():
-        res, err = verify_bin(tmp, onnx_src, meta.get("names") or names, images)
-        if res is None:
-            bpu_ok, bpu_err = False, err
-            warn(f"{err} (.bin 候选未能上板加载)")
-        else:
-            tot, hit, ms = res
-            cons = (float(hit) / tot) if tot else None
-            bpu_ok = True
-            print(f"  BPU 与 ONNX 一致 {hit}/{tot} 框"
-                  + (f" (一致率 {cons:.3f})" if cons is not None else "") + f", BPU 每帧 {ms:.1f} ms")
-            meta["bpu_check"] = {"match": f"{hit}/{tot}", "ms": round(ms, 1), "consistency": cons}
-    elif ON_BOARD:
-        warn("本机 BPU 运行库不可用, 无法上板验证 .bin (容器需挂载宿主运行库, 见 deploy/bpu_doctor.sh)")
-
-    print(f"  门禁阈值 cosine_min={gate['cosine_min']}  consistency_min={gate['consistency_min']}  "
-          f"force={bool(a.force)}")
-    d = decide(gate, {"force": a.force, "has_bin": True, "onnx_ok": True,
-                      "bpu_load_ok": bpu_ok, "bpu_error": bpu_err,
-                      "cosine": cosine, "consistency": cons})
-    if not d.deploy:
-        print_decision(d, dry_run=False)
-        sys.exit(3)
-
-    if do_sync:
-        apply_classes(names, no_sync=False)
-    paths = {"models_dir": MODELS, "onnx_src": onnx_src, "onnx_dst": onnx_dst,
-             "bin_src": bins[0], "bin_dst": bin_dst, "keep_sha": sha}
-    r = apply_decision(d, paths, meta)
-    print_decision(d, dry_run=False)
-    if r["moved"]:
-        print(f"  旧模型移到 models/old/: {r['moved']}")
-    for p in r["written"]:
-        print("  ->", os.path.relpath(p, ROOT))
-
-    if a.deploy:
-        print("\n部署到板子")
-        if ":" not in a.deploy:
-            die("--deploy 格式: 用户@IP:板上工程根目录")
-        host, bd = a.deploy.split(":", 1)
-        q = shlex.quote
-        files = [bin_dst, os.path.splitext(bin_dst)[0] + ".json", onnx_dst, os.path.splitext(onnx_dst)[0] + ".json"]
-        cmds = [["scp"] + files + [f"{host}:{q(bd + '/vision/models/')}"],
-                ["scp", CLASSES_JSON, f"{host}:{q(bd + '/vision/classes.json')}"]]
-        for c in cmds:
-            print("$", " ".join(c))
-            if subprocess.call(c) != 0:
-                die("scp 失败, 请检查 IP/用户名/路径")
-        print("  注意: 板子 vision/models/ 里若有别的 .pt, 会优先按最新 .pt 选模型; 建议把同一个 .pt 也拷过去")
-    ok("转换完成。重启比赛程序 (执行页「一键重启」) 后使用 BPU")
+    step(9, '判定候选编译门禁')
+    required_heads = {f'{kind}_s{stride}' for stride in (8, 16, 32) for kind in ('cls', 'bbox')}
+    report.update(cosine=dict(sims), cosine_min=cosine, calibration_images=n,
+                  force_cosine=bool(a.force), **compiler_records(ws))
+    reasons = []
+    if set(dict(sims)) != required_heads:
+        reasons.append('编译日志缺少完整六头余弦证据')
+    if report['cpu_fallback']:
+        reasons.append('编译结果含 CPU 回退')
+    decision = decide({**gate, 'require_board_validation': False},
+                      {'has_bin': True, 'force': a.force, 'cosine': cosine})
+    save(bins[0], reasons + decision.reasons)
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    from tools.model_candidates import CandidateError
+    try:
+        main()
+    except CandidateError as exc:
+        die(str(exc), code=3 if exc.code == 409 else 1)

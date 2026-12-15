@@ -286,8 +286,11 @@ class ScanLimitFilterTest(_EnvGuard):
     """A2: scan() 返回前把越界目标剔掉, 返回结构不变, 证据留在 last_scan_rejects。"""
 
     def _service(self, targets, limits=None):
+        from vision.config import load_vision_config
+        cfg = load_vision_config()
+        cfg.detect["roi_test"] = "center_px"  # 本组隔离测试 A2 限位, 候选归属由桩后端预先确认
         svc = VisionService(MessageBus(), detector_factory=lambda cal: _FakeDetector(targets),
-                            continuous_detect=False)
+                            continuous_detect=False, config=cfg)
         self.addCleanup(svc.stop)
         svc.calibrator.robot_limits_mm = limits
         svc.calibrator.tray_margin_mm = None
@@ -555,7 +558,8 @@ class GateLevelMatrixTest(_EnvGuard):
         # gate_report() 是只读接口
         gr = svc.gate_report()
         self.assertEqual(len(gr.items), 11)
-        self.assertTrue(gr.fails, "现场配置应至少有 fail 级门禁项")
+        # 现场重新标定后可能已没有 fail 级项 (例如 fit_quality 达标); 至少应有 warn/ok 明细。
+        self.assertTrue(gr.fails or gr.warns, "现场配置应至少有非 ok 的门禁项")
 
     # ---- A3.1: robot_limits 必须与运行期 (limits.py) 用同一个"有效限位来源" ----
     def _robot_limits_item(self, calib, race=False):

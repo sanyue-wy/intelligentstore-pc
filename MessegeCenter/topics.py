@@ -89,6 +89,9 @@ class VisionTarget:
     # 约定键: model_color / hsv_color / color_conflict / color_source / category_core /
     #         qr_decoder / qr_ms / qr_budget_exhausted
     diagnostics: dict = field(default_factory=dict)
+    # 识别候选不等于动作授权；False 必须被自动规划/消息发布路径硬拦截。
+    auto_pick_allowed: bool = True
+    auto_pick_reason: str = ""
 
 
 @dataclass

@@ -17,14 +17,89 @@ app 需要提供 (UI/run_competition.py 的 CompetitionApp):
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+from http.cookies import SimpleCookie, CookieError
 import json
 import logging
+import os
+from pathlib import Path
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+TOKEN_FILE = Path(__file__).resolve().parents[1] / "tools" / ".run_page_token"
+SESSION_SECONDS = 8 * 60 * 60
+
+
+def _load_run_page_token():
+    token = os.environ.get("IS_RUN_PAGE_TOKEN", "").strip()
+    if token:
+        if len(token) < 32:
+            raise ValueError("IS_RUN_PAGE_TOKEN 至少需要 32 个字符")
+        return token
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if TOKEN_FILE.is_symlink():
+        raise ValueError("执行页口令文件不能是符号链接")
+    try:
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError:
+        token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+    else:
+        token = secrets.token_urlsafe(32)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(token + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(TOKEN_FILE, 0o600)
+        except BaseException:
+            TOKEN_FILE.unlink(missing_ok=True)
+            raise
+    if len(token) < 32:
+        raise ValueError("执行页口令缺失或过短，请删除口令文件后重启生成")
+    return token
+
+
+def _session_value(token, expires):
+    message = str(expires).encode("ascii")
+    signature = hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return f"{expires}.{signature}"
+
+
+def _has_valid_session(headers, token):
+    cookie = SimpleCookie()
+    try:
+        cookie.load(headers.get("Cookie", ""))
+        morsel = cookie.get("run_page_session")
+        if morsel is None:
+            return False
+        expires_text, signature = morsel.value.split(".", 1)
+        expires = int(expires_text)
+    except (CookieError, ValueError, TypeError):
+        return False
+    now = int(time.time())
+    if expires < now or expires > now + SESSION_SECONDS:
+        return False
+    expected = _session_value(token, expires).split(".", 1)[1]
+    return hmac.compare_digest(signature, expected)
+
+
+LOGIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>比赛执行页登录</title>
+<style>body{font-family:sans-serif;background:#10141c;color:#dde;margin:4rem auto;max-width:28rem;padding:1rem}
+input,button{font-size:1rem;padding:.7rem}input{width:90%}button{margin-top:.7rem}#msg{color:#f99}</style></head>
+<body><h2>比赛执行页</h2><form id="login"><label>执行页口令<br><input id="token" type="password" autocomplete="current-password" required></label>
+<br><button>登录</button><p id="msg" role="status"></p></form>
+<script>document.getElementById('login').addEventListener('submit',async e=>{e.preventDefault();
+const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({token:document.getElementById('token').value})});
+const result=await response.json().catch(()=>({}));if(response.ok){location.reload();return}
+document.getElementById('msg').textContent=result.msg||'登录失败';});</script></body></html>"""
 
 HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>智能分拣 · 执行页</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css">
@@ -62,6 +137,7 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 </main>
 <script>
 const $=i=>document.getElementById(i);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function act(a){let r=await fetch('/api/'+a,{method:'POST'});let d=await r.json();$('msg').innerText=d.msg||'';tick()}
 const SN={standby:'待机',running:'分拣中',finished:'已完成',error:'异常',checking:'自检中',restarting:'重启中'};
 let lastSeq=-1,lastScan=-1;
@@ -71,12 +147,12 @@ async function tick(){
  $('timer').innerText=s.elapsed_s.toFixed(1)+'s';$('done').innerText=s.total_done+' 件';
  $('bstart').disabled=s.state!='standby'&&s.state!='finished';$('bstop').disabled=s.state!='running';
  $('hint').innerText=s.hint||'';
- $('checksum').innerHTML=s.precheck_summary?`<span class="${s.precheck_ok?'ok':'err'}">${s.precheck_summary}</span>`:'';
- $('check').innerHTML=(s.precheck||[]).map(i=>`<tr><td class="${i.level=='ok'?'ok':i.level=='warn'?'warn':'err'}">${i.level=='ok'?'✔':i.level=='warn'?'!':'✘'} ${i.name}</td><td>${i.detail}</td></tr>`).join('');
+ $('checksum').innerHTML=s.precheck_summary?`<span class="${s.precheck_ok?'ok':'err'}">${esc(s.precheck_summary)}</span>`:'';
+ $('check').innerHTML=(s.precheck||[]).map(i=>`<tr><td class="${i.level=='ok'?'ok':i.level=='warn'?'warn':'err'}">${i.level=='ok'?'✔':i.level=='warn'?'!':'✘'} ${esc(i.name)}</td><td>${esc(i.detail)}</td></tr>`).join('');
  $('items').innerHTML='<tr><th>#</th><th>货物</th><th>置信</th><th>盒</th><th>结果</th><th>用时</th></tr>'+(s.items||[]).slice(-14).reverse().map(i=>
-  `<tr><td>${i.seq||''}</td><td>${i.label}</td><td>${(i.conf||0).toFixed(2)}</td><td>${i.slot}</td><td class="${i.result=='ok'?'ok':'err'}">${i.result}</td><td>${(i.elapsed_s||0).toFixed(1)}s</td></tr>`).join('');
- $('slots').innerHTML=Object.entries(s.slots||{}).map(([k,v])=>`${k}号盒: ${v.label} ×${v.count}`).join('<br>')+((s.warnings||[]).length?'<br><span class="warn">'+s.warnings.join('<br>')+'</span>':'');
- $('events').innerHTML=(s.events||[]).slice(-60).reverse().map(e=>`<div class="${e.level=='error'?'err':e.level=='warn'?'warn':''}">[${e.t.toFixed(1)}] ${e.msg}</div>`).join('');
+  `<tr><td>${esc(i.seq||'')}</td><td>${esc(i.label)}</td><td>${(i.conf||0).toFixed(2)}</td><td>${esc(i.slot)}</td><td class="${i.result=='ok'?'ok':'err'}">${esc(i.result)}</td><td>${(i.elapsed_s||0).toFixed(1)}s</td></tr>`).join('');
+ $('slots').innerHTML=Object.entries(s.slots||{}).map(([k,v])=>`${esc(k)}号盒: ${esc(v.label)} ×${esc(v.count)}`).join('<br>')+((s.warnings||[]).length?'<br><span class="warn">'+s.warnings.map(esc).join('<br>')+'</span>':'');
+ $('events').innerHTML=(s.events||[]).slice(-60).reverse().map(e=>`<div class="${e.level=='error'?'err':e.level=='warn'?'warn':''}">[${e.t.toFixed(1)}] ${esc(e.msg)}</div>`).join('');
  if(s.screen_seq!=lastSeq){lastSeq=s.screen_seq;$('scr').src='/screen.png?'+Date.now()}
  if(s.scan_n!=lastScan){lastScan=s.scan_n;$('cam').src='/frame.jpg?'+Date.now()}
 }
@@ -85,33 +161,122 @@ setInterval(tick,700);tick();
 
 
 class RunPage:
-    def __init__(self, app, port: int = 8088, host: str = "0.0.0.0"):
+    def __init__(self, app, port: int = 8088, host: str = "0.0.0.0", token=None):
         self.app = app
         self.port = port
         self.host = host
+        self.token = token
         self._srv = None
 
     def start(self) -> bool:
         app = self.app
+        try:
+            token = self.token or _load_run_page_token()
+            if len(token) < 32:
+                raise ValueError("执行页口令至少需要 32 个字符")
+        except Exception as exc:
+            logger.error("执行页认证初始化失败: %s", exc)
+            return False
+        failed_attempts, blocked_until = {}, {}
+        auth_lock = threading.Lock()
+
+        def login_locked(client_ip):
+            now = time.monotonic()
+            with auth_lock:
+                if blocked_until.get(client_ip, 0) > now:
+                    return True
+                if client_ip in blocked_until:
+                    blocked_until.pop(client_ip, None)
+                    failed_attempts.pop(client_ip, None)
+                return False
+
+        def record_login_failure(client_ip):
+            with auth_lock:
+                failed_attempts[client_ip] = failed_attempts.get(client_ip, 0) + 1
+                if failed_attempts[client_ip] >= 5:
+                    blocked_until[client_ip] = time.monotonic() + 300
+
+        def clear_login_failures(client_ip):
+            with auth_lock:
+                failed_attempts.pop(client_ip, None)
+                blocked_until.pop(client_ip, None)
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
-            def _send(self, body: bytes, ctype: str, code: int = 200):
+            def _send(self, body: bytes, ctype: str, code: int = 200, headers=()):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'self'; img-src 'self' data:; connect-src 'self'; "
+                                 "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                                 "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                for name, value in headers:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _json(self, obj, code=200):
+            def _json(self, obj, code=200, headers=()):
                 self._send(json.dumps(obj, ensure_ascii=False, default=str).encode(),
-                           "application/json; charset=utf-8", code)
+                           "application/json; charset=utf-8", code, headers)
+
+            def _authenticated(self):
+                return _has_valid_session(self.headers, token)
+
+            def _origin_ok(self):
+                origin = self.headers.get("Origin")
+                if not origin:
+                    return True
+                parsed = urlparse(origin)
+                return parsed.scheme in ("http", "https") and parsed.netloc == self.headers.get("Host")
+
+            def _login(self):
+                client_ip = self.client_address[0]
+                if login_locked(client_ip):
+                    self._json({"ok": False, "msg": "尝试次数过多，请 5 分钟后重试"}, 429)
+                    return
+                if not self._origin_ok():
+                    self._json({"ok": False, "msg": "请求来源无效"}, 403)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._json({"ok": False, "msg": "请求格式无效"}, 400)
+                    return
+                if length < 0 or length > 4096:
+                    self._json({"ok": False, "msg": "请求过大"}, 413)
+                    return
+                try:
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    self._json({"ok": False, "msg": "请求格式无效"}, 400)
+                    return
+                supplied = body.get("token") if isinstance(body, dict) else None
+                if not isinstance(supplied, str) or not hmac.compare_digest(supplied, token):
+                    record_login_failure(client_ip)
+                    self._json({"ok": False, "msg": "口令错误"}, 401)
+                    return
+                clear_login_failures(client_ip)
+                expires = int(time.time()) + SESSION_SECONDS
+                cookie = (f"run_page_session={_session_value(token, expires)}; Path=/; HttpOnly; "
+                          f"SameSite=Strict; Max-Age={SESSION_SECONDS}")
+                self._json({"ok": True}, headers=(("Set-Cookie", cookie),))
 
             def do_GET(self):
                 p = urlparse(self.path).path
+                if p == "/":
+                    page = HTML if self._authenticated() else LOGIN_HTML
+                    self._send(page.encode(), "text/html; charset=utf-8")
+                    return
+                if not self._authenticated():
+                    self._json({"ok": False, "msg": "请先登录执行页"}, 401)
+                    return
                 try:
                     if p == "/":
                         self._send(HTML.encode(), "text/html; charset=utf-8")
@@ -140,14 +305,28 @@ class RunPage:
 
             def do_POST(self):
                 p = urlparse(self.path).path
-                if p.startswith("/api/"):
-                    try:
-                        ok, msg = app.request(p[5:])
-                    except Exception as e:
-                        ok, msg = False, str(e)
-                    self._json({"ok": ok, "msg": msg})
-                else:
+                if p == "/api/login":
+                    self._login()
+                    return
+                if not p.startswith("/api/"):
                     self.send_error(404)
+                    return
+                if not self._authenticated():
+                    self._json({"ok": False, "msg": "请先登录执行页"}, 401)
+                    return
+                if not self._origin_ok():
+                    self._json({"ok": False, "msg": "请求来源无效"}, 403)
+                    return
+                action = p[5:]
+                if action not in {"start", "stop", "estop", "restart", "precheck"}:
+                    self.send_error(404)
+                    return
+                try:
+                    ok, msg = app.request(action)
+                except Exception:
+                    logger.exception("执行页操作失败: %s", action)
+                    ok, msg = False, "执行操作失败"
+                self._json({"ok": ok, "msg": msg})
 
         try:
             ThreadingHTTPServer.allow_reuse_address = True

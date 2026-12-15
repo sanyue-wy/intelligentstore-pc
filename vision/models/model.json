@@ -1,0 +1,22 @@
+{
+  "names": [
+    "tetrahedron",
+    "hollow_cube",
+    "cylinder",
+    "regular_hexagonal_prism",
+    "triangular_prism",
+    "triangular_pyramid",
+    "hemisphere",
+    "cone"
+  ],
+  "imgsz": [
+    480,
+    640
+  ],
+  "source_sha256": "1f58417fa11a61ad",
+  "source_pt": "model.pt",
+  "created": "2026-12-05T21:48:06",
+  "layout": "6head cls,bbox NHWC",
+  "input": "nv12 (bin) / rgb float (onnx)",
+  "imported_bin_sha256": "6cdfa8794d83d8f96d323e3d33cfc11fe9f95fe535f44c2d24f8b4267c0f8b09"
+}

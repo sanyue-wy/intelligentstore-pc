@@ -387,6 +387,10 @@ class CompetitionApp:
                     continue
                 empty_rounds = 0
 
+                if not any(getattr(t, "auto_pick_allowed", True) for t in targets):
+                    result = "托盘归属待确认"
+                    self.event(f"检测到 {len(targets)} 个待确认候选，禁止自动抓取；本轮暂停，不抖料强行重试", "warn")
+                    break
                 t = planner.pick_next(targets, skip=fail_spots, blocked=blocked, blocked_radius_px=SPOT_RADIUS_PX)
                 if t is None:
                     blocked_shakes += 1
@@ -398,6 +402,10 @@ class CompetitionApp:
                     blocked.clear()             # 抖料后货物可能已挪位, 给一次机会; 仍在原地会很快再次被跳过
                     self.controller.shake_tray()
                     continue
+                if not getattr(t, "auto_pick_allowed", True):
+                    result = "托盘归属待确认"
+                    self.event("目标不具备自动抓取许可，停止本轮", "error")
+                    break
                 why = planner.assess(t, targets)
                 if why and uncertain < MAX_UNCERTAIN_RETRY:
                     uncertain += 1

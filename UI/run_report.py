@@ -149,6 +149,8 @@ class RunReport:
                     from UI.planner import display_name
                     json.dump([{"label": display_name(t), "category": t.category, "conf": t.confidence,
                                 "u": t.u_pixel, "v": t.v_pixel, "bbox": t.bbox,
+                                "auto_pick_allowed": getattr(t, "auto_pick_allowed", True),
+                                "auto_pick_reason": getattr(t, "auto_pick_reason", ""),
                                 # A1: 旁路数据原样落盘 (颜色冲突/model_color/hsv_color...), 只加字段,
                                 # display_name 与 finish() 汇总逻辑不变。
                                 "diagnostics": dict(getattr(t, "diagnostics", None) or {}),
