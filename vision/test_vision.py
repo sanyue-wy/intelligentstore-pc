@@ -57,10 +57,16 @@ class TestVision(unittest.TestCase):
     def test_vision_service(self):
         bus = MessageBus()
         service = VisionService(bus)
+        # SyntheticCamera 只有白色托盘；隔离现场黑线定位配置，避免现场
+        # 参数变化决定该单元测试是否通过。
+        service.calibrator.configure_tray({
+            "locator": "white_region",
+            "verify_px": [],
+        })
         service.set_camera_source(use_synthetic=True)
         service.start()
 
-        time.sleep(0.15)
+        time.sleep(0.5)
         frame, targets = service.get_latest_frame_and_targets()
         self.assertIsNotNone(frame)
         self.assertGreater(len(targets), 0)

@@ -51,6 +51,18 @@ TRAY_DEFAULTS: Dict = {
     "residual": "auto",         # auto: >=5 点一阶, >=9 点二阶多项式残差修正; none 关闭
     "white_s_max": 70,
     "white_v_min": 0,           # 0 = 自动
+    # locator:
+    #   white_region   = 从白色托盘面的外轮廓拟合四边（原有方式）
+    #   hsv_black_line = 从低亮度 HSV 黑线掩膜中提取四条定位线并求交点
+    "locator": "white_region",
+    "black_s_max": 140,          # 黑线允许的饱和度上限；低亮度下颜色偏差仍可能存在
+    "black_v_max": 0,            # 0 = 用低饱和度像素的 Otsu 阈值自动估计
+    "black_min_contrast": 15,    # 线内外 V 差的最小值，排除阴影/深色背景边界
+    "black_min_length_ratio": 0.12,
+    "black_max_gap_ratio": 0.04,
+    "black_angle_tol_deg": 12,
+    "black_corridor_px": 8,
+    "black_min_coverage": 0.25,
     "min_area_ratio": 0.10,
     "aspect_tol": 0.08,
     "jump_px": 4.0,
@@ -66,6 +78,9 @@ TRAY_DEFAULTS: Dict = {
     #   或 {"x1","y1","x2","y2"} 左上角+右下角, 或 {"corners": [[左上],[右上],[右下],[左下]]}
     #   可选 "image_size": [宽, 高] 量取时的画面分辨率, 分辨率不同时自动按比例换算。
     "fixed_px": {},
+    # 固定托盘模式下实时白色外沿的核对基准 (去畸变像素, TL TR BR BL)。
+    # 空 = 用 fixed_px 按 rim/高度投影推算外沿; 手点内框与白色外沿有系统偏差时填实测外沿。
+    "verify_px": [],
     # 托盘内框左上角 (托盘原点) 在输出坐标系里的位置 mm; 没有参考点时 输出 = origin_mm + axes(托盘坐标)。
     "origin_mm": None,
     # fixed_px 四角在哪个高度: 0 = 托盘底面内角 (默认); 点的是壁顶内沿时填壁高
@@ -163,6 +178,8 @@ class TrayResult:
     area_ratio: float = 0.0
     msg: str = ""
     sides: List[np.ndarray] = field(default_factory=list)   # 每条边参与拟合的点 (去畸变像素)
+    method: str = "white_region"
+    quality: Dict[str, float] = field(default_factory=dict)
 
 
 def white_mask(frame: np.ndarray, s_max: int = 70, v_min: int = 0) -> np.ndarray:
@@ -252,12 +269,451 @@ def quad_from_points(pts: np.ndarray) -> Tuple[np.ndarray, List[np.ndarray]]:
     return np.float32(out), sides
 
 
+def black_line_mask(frame: np.ndarray, s_max: int = 140,
+                    v_max: int = 0,
+                    edge_contrast: float = 8.0) -> Tuple[np.ndarray, int]:
+    """Extract dark neutral line pixels from HSV.
+
+    ``v_max=0`` uses Otsu on the low-saturation pixels.  The threshold is
+    capped because a black positioning line should be dark relative to the
+    tray surface; allowing the Otsu cutoff to rise with a very bright frame
+    would start including gray shadows and colored objects.
+    """
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    saturation, value = hsv[..., 1], hsv[..., 2]
+    low_s = saturation <= int(s_max)
+    if int(v_max) <= 0:
+        samples = value[low_s]
+        if samples.size < 100:
+            threshold = 90
+        else:
+            threshold, _ = cv2.threshold(
+                samples.reshape(-1, 1), 0, 255,
+                cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+            )
+            threshold = int(np.clip(int(threshold), 30, 110))
+    else:
+        threshold = int(np.clip(int(v_max), 1, 254))
+    # 大面积黑暗背景同样满足 V 阈值，单靠 V 会把桌面、线缆和画面外框
+    # 全部混入。黑线应比其周围表面明显更暗，因此再用局部 V 对比度排除
+    # 均匀暗区；HSV 仍负责提供亮度和色度判定。
+    sigma = max(4.0, min(value.shape) / 64.0)
+    local_background = cv2.GaussianBlur(value, (0, 0), sigma)
+    local_drop = local_background.astype(np.int16) - value.astype(np.int16)
+    mask = (
+        (low_s & (value <= threshold)
+         & (local_drop >= max(1.0, float(edge_contrast))))
+        * 255
+    ).astype(np.uint8)
+    mask = cv2.morphologyEx(
+        mask, cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+    )
+    return mask, threshold
+
+
+def _canonical_direction(direction: np.ndarray) -> np.ndarray:
+    d = np.asarray(direction, dtype=np.float64).reshape(2)
+    d /= max(float(np.linalg.norm(d)), 1e-12)
+    if d[0] < -1e-9 or (abs(d[0]) <= 1e-9 and d[1] < 0):
+        d = -d
+    return d
+
+
+def _fit_segment_points(segments: List[Dict]) -> Tuple[np.ndarray, np.ndarray]:
+    samples = []
+    for segment in segments:
+        a, b = segment["a"], segment["b"]
+        for t in (0.05, 0.3, 0.5, 0.7, 0.95):
+            samples.append(a + (b - a) * t)
+    points = np.float32(samples)
+    if len(points) >= 2:
+        vx, vy, x0, y0 = cv2.fitLine(
+            points.reshape(-1, 1, 2), cv2.DIST_HUBER, 0, 0.01, 0.01
+        ).reshape(-1)
+        return np.array([x0, y0], np.float64), _canonical_direction([vx, vy])
+    first = segments[0]
+    return first["a"].astype(np.float64), _canonical_direction(first["b"] - first["a"])
+
+
+def _hough_black_line_clusters(mask: np.ndarray, cfg: Dict) -> Tuple[List[Dict], int]:
+    h, w = mask.shape[:2]
+    min_length = max(
+        20.0,
+        min(h, w) * float(cfg.get("black_min_length_ratio", 0.12)),
+    )
+    max_gap = max(
+        3.0,
+        min(h, w) * float(cfg.get("black_max_gap_ratio", 0.04)),
+    )
+    found = cv2.HoughLinesP(
+        mask,
+        1,
+        np.pi / 180.0,
+        threshold=max(12, int(round(min_length * 0.2))),
+        minLineLength=min_length,
+        maxLineGap=max_gap,
+    )
+    if found is None:
+        return [], 0
+
+    segments = []
+    for row in found.reshape(-1, 4):
+        a = np.float64([row[0], row[1]])
+        b = np.float64([row[2], row[3]])
+        length = float(np.linalg.norm(b - a))
+        if length < min_length:
+            continue
+        segments.append({
+            "a": a, "b": b, "length": length,
+            "mid": (a + b) / 2.0,
+            "dir": _canonical_direction(b - a),
+        })
+    segments.sort(key=lambda item: item["length"], reverse=True)
+    if not segments:
+        return [], 0
+
+    angle_tol = math.radians(float(cfg.get("black_angle_tol_deg", 12)))
+    distance_tol = max(5.0, float(cfg.get("black_corridor_px", 8)))
+    clusters: List[Dict] = []
+    for segment in segments:
+        chosen = None
+        chosen_score = math.inf
+        for cluster in clusters:
+            angle = math.acos(min(1.0, abs(float(segment["dir"] @ cluster["dir"]))))
+            if angle > angle_tol:
+                continue
+            normal = np.array([-cluster["dir"][1], cluster["dir"][0]])
+            distance = abs(float((segment["mid"] - cluster["point"]) @ normal))
+            if distance > distance_tol:
+                continue
+            score = distance + angle * max(h, w) * 0.25
+            if score < chosen_score:
+                chosen = cluster
+                chosen_score = score
+        if chosen is None:
+            clusters.append({
+                "segments": [segment],
+                "point": segment["a"].copy(),
+                "dir": segment["dir"].copy(),
+                "length": segment["length"],
+            })
+        else:
+            chosen["segments"].append(segment)
+            chosen["length"] += segment["length"]
+            chosen["point"], chosen["dir"] = _fit_segment_points(chosen["segments"])
+
+    clusters = [cluster for cluster in clusters if cluster["length"] >= min_length]
+    clusters.sort(key=lambda item: item["length"], reverse=True)
+    return clusters[:12], len(segments)
+
+
+def _sample_image(image: np.ndarray, points: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    x = np.clip(np.rint(points[:, 0]).astype(int), 0, w - 1)
+    y = np.clip(np.rint(points[:, 1]).astype(int), 0, h - 1)
+    return image[y, x].astype(np.float64)
+
+
+def _candidate_evidence(value_image: np.ndarray, evidence_mask: np.ndarray,
+                        corners: np.ndarray, cfg: Dict) -> Optional[Dict[str, float]]:
+    center = np.asarray(corners, dtype=np.float64).mean(axis=0)
+    corridor = max(2.0, float(cfg.get("black_corridor_px", 8)))
+    inward_offset = max(4.0, corridor + 2.0)
+    contrasts, coverages = [], []
+    for i in range(4):
+        a = np.asarray(corners[i], dtype=np.float64)
+        b = np.asarray(corners[(i + 1) % 4], dtype=np.float64)
+        direction = b - a
+        length = float(np.linalg.norm(direction))
+        if length < 12:
+            return None
+        direction /= length
+        normal = np.array([-direction[1], direction[0]])
+        if float((center - a) @ normal) < 0:
+            normal = -normal
+        along = np.linspace(0.12, 0.88, 32)
+        line_points = a + (b - a) * along[:, None]
+        inside_points = line_points + normal * inward_offset
+        line_values = _sample_image(value_image, line_points)
+        inside_values = _sample_image(value_image, inside_points)
+        contrasts.append(float(np.median(inside_values) - np.median(line_values)))
+        coverages.append(float(np.mean(_sample_image(evidence_mask, line_points) > 0)))
+    return {
+        "contrast": min(contrasts),
+        "mean_contrast": float(np.mean(contrasts)),
+        "coverage": min(coverages),
+        "mean_coverage": float(np.mean(coverages)),
+    }
+
+
+def _candidate_aspect(corners: np.ndarray, cfg: Dict) -> Tuple[float, float]:
+    top = float(np.linalg.norm(corners[1] - corners[0]))
+    bottom = float(np.linalg.norm(corners[2] - corners[3]))
+    left = float(np.linalg.norm(corners[3] - corners[0]))
+    right = float(np.linalg.norm(corners[2] - corners[1]))
+    measured = (top + bottom) / max(1e-6, left + right)
+    reference = inner_tray_pts(cfg)
+    expected = (reference[1, 0] - reference[0, 0]) / max(
+        1e-6, reference[3, 1] - reference[0, 1]
+    )
+    perspective = max(
+        abs(top - bottom) / max(top, bottom, 1e-6),
+        abs(left - right) / max(left, right, 1e-6),
+    )
+    return abs(measured / expected - 1.0), perspective
+
+
+def _best_black_quad(clusters: List[Dict], value_image: np.ndarray,
+                     evidence_mask: np.ndarray, cfg: Dict
+                     ) -> Optional[Tuple[np.ndarray, Dict[str, float]]]:
+    h, w = value_image.shape[:2]
+    horizontal = [line for line in clusters if abs(line["dir"][0]) >= abs(line["dir"][1])]
+    vertical = [line for line in clusters if abs(line["dir"][0]) < abs(line["dir"][1])]
+    if len(horizontal) < 2 or len(vertical) < 2:
+        return None
+
+    min_contrast = float(cfg.get("black_min_contrast", 15))
+    min_coverage = float(cfg.get("black_min_coverage", 0.25))
+    min_area = float(cfg.get("min_area_ratio", 0.10))
+    best = None
+    best_score = -math.inf
+    for hi in range(len(horizontal)):
+        for hj in range(hi + 1, len(horizontal)):
+            for vi in range(len(vertical)):
+                for vj in range(vi + 1, len(vertical)):
+                    lines = (horizontal[hi], horizontal[hj], vertical[vi], vertical[vj])
+                    points = [
+                        _intersect(lines[0]["point"], lines[0]["dir"],
+                                   lines[2]["point"], lines[2]["dir"]),
+                        _intersect(lines[0]["point"], lines[0]["dir"],
+                                   lines[3]["point"], lines[3]["dir"]),
+                        _intersect(lines[1]["point"], lines[1]["dir"],
+                                   lines[3]["point"], lines[3]["dir"]),
+                        _intersect(lines[1]["point"], lines[1]["dir"],
+                                   lines[2]["point"], lines[2]["dir"]),
+                    ]
+                    if any(point is None or not np.isfinite(point).all() for point in points):
+                        continue
+                    corners = _order(np.float32(points))
+                    contour = corners.reshape(-1, 1, 2).astype(np.float32)
+                    if not cv2.isContourConvex(contour):
+                        continue
+                    margin_x, margin_y = 0.08 * w, 0.08 * h
+                    if (corners[:, 0].min() < -margin_x or corners[:, 0].max() > w + margin_x
+                            or corners[:, 1].min() < -margin_y
+                            or corners[:, 1].max() > h + margin_y):
+                        continue
+                    area = cv2.contourArea(contour) / float(w * h)
+                    if area < min_area or area > 0.92:
+                        continue
+                    aspect_err, _ = _candidate_aspect(corners, cfg)
+                    # 固定托盘模式会在最后跳过长宽比检查；强透视下这里也
+                    # 只排除明显畸形的候选，最终是否拒绝由 check_aspect 决定。
+                    if aspect_err > 1.0:
+                        continue
+                    evidence = _candidate_evidence(
+                        value_image, evidence_mask, corners, cfg
+                    )
+                    if evidence is None:
+                        continue
+                    if (evidence["contrast"] < min_contrast
+                            or evidence["coverage"] < min_coverage):
+                        continue
+                    score = (
+                        min(evidence["mean_contrast"], 90.0) / 90.0 * 2.0
+                        + evidence["mean_coverage"] * 3.0
+                        + min(area / 0.4, 1.0)
+                        - aspect_err * 2.0
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best = (corners, evidence)
+    return best
+
+
+def _points_near_line(points: np.ndarray, origin: np.ndarray,
+                      direction: np.ndarray, start: float, end: float,
+                      distance: float) -> np.ndarray:
+    normal = np.array([-direction[1], direction[0]])
+    relative = points - origin
+    along = relative @ direction
+    across = np.abs(relative @ normal)
+    low, high = sorted((float(start), float(end)))
+    return points[(along >= low) & (along <= high) & (across <= distance)]
+
+
+def _centerline_samples(points: np.ndarray, origin: np.ndarray,
+                        direction: np.ndarray, start: float, end: float) -> np.ndarray:
+    normal = np.array([-direction[1], direction[0]])
+    along = (points - origin) @ direction
+    across = (points - origin) @ normal
+    low, high = sorted((float(start), float(end)))
+    keep = (along >= low) & (along <= high)
+    along, across = along[keep], across[keep]
+    if len(along) < 8:
+        return np.empty((0, 2), np.float32)
+    step = 3.0
+    bins = np.floor((along - low) / step).astype(int)
+    samples = []
+    for index in np.unique(bins):
+        selected = bins == index
+        position = low + (index + 0.5) * step
+        samples.append(origin + direction * position + normal * float(np.median(across[selected])))
+    return np.float32(samples)
+
+
+def _refine_black_quad(
+    mask: np.ndarray,
+    corners: np.ndarray,
+    cfg: Dict,
+    transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+) -> Optional[Tuple[np.ndarray, List[np.ndarray]]]:
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 32:
+        return None
+    points = np.float32(np.column_stack((xs, ys)))
+    current = np.asarray(corners, dtype=np.float64).copy()
+    if transform is not None:
+        points = np.asarray(transform(points), dtype=np.float32)
+        current = np.asarray(transform(current), dtype=np.float64)
+    corridor = max(2.0, float(cfg.get("black_corridor_px", 8)))
+    refine_distance = min(corridor, 4.0)
+    sides: List[np.ndarray] = []
+    for _ in range(2):
+        lines = []
+        sides = []
+        for i in range(4):
+            a = current[i]
+            b = current[(i + 1) % 4]
+            direction = (b - a) / max(float(np.linalg.norm(b - a)), 1e-9)
+            start, end = 0.0, float((b - a) @ direction)
+            nearby = _points_near_line(
+                points.astype(np.float64), a.astype(np.float64), direction,
+                start, end, corridor,
+            )
+            fitted = _points_near_line(
+                points.astype(np.float64), a.astype(np.float64), direction,
+                start, end, refine_distance,
+            )
+            if len(fitted) >= 8:
+                origin, fitted_direction = _fit_line(
+                    fitted, a, b
+                )
+                fitted_direction = _canonical_direction(fitted_direction)
+            else:
+                origin, fitted_direction = a.astype(np.float64), direction
+            if len(nearby) < 8:
+                return None
+            samples = _centerline_samples(
+                nearby, origin, fitted_direction,
+                float((a - origin) @ fitted_direction),
+                float((b - origin) @ fitted_direction),
+            )
+            if len(samples) < 8:
+                return None
+            lines.append((origin, fitted_direction))
+            sides.append(samples)
+        updated = []
+        for i in range(4):
+            point = _intersect(*lines[i - 1], *lines[i])
+            if point is None or not np.isfinite(point).all():
+                return None
+            updated.append(point)
+        current = np.asarray(updated, dtype=np.float64)
+        contour = current.reshape(-1, 1, 2).astype(np.float32)
+        if not cv2.isContourConvex(contour):
+            return None
+    return np.float32(current), sides
+
+
+def _detect_hsv_black_lines(frame: np.ndarray, cfg: Dict,
+                            undistort: Optional[Callable[[np.ndarray], np.ndarray]],
+                            check_aspect: bool) -> TrayResult:
+    h, w = frame.shape[:2]
+    mask, v_max = black_line_mask(
+        frame,
+        int(cfg.get("black_s_max", 140)),
+        int(cfg.get("black_v_max", 0)),
+        float(cfg.get("black_min_contrast", 15)) * 0.4,
+    )
+    clusters, segment_count = _hough_black_line_clusters(mask, cfg)
+    if len(clusters) < 4:
+        return TrayResult(
+            False, msg=("黑线 HSV 掩膜中未找到足够候选直线 "
+                        f"(v_max={v_max}, segments={segment_count}, clusters={len(clusters)})"),
+            method="hsv_black_line",
+        )
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    corridor = max(2.0, float(cfg.get("black_corridor_px", 8)))
+    radius = max(2, int(math.ceil(corridor / 2.0)))
+    evidence_mask = cv2.dilate(
+        mask,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (radius * 2 + 1, radius * 2 + 1)),
+    )
+    selected = _best_black_quad(clusters, hsv[..., 2], evidence_mask, cfg)
+    if selected is None:
+        return TrayResult(
+            False,
+            msg=(f"黑线候选未组成稳定四边形 (v_max={v_max}, segments={segment_count}, "
+                 f"clusters={len(clusters)})"),
+            method="hsv_black_line",
+            quality={"v_max": float(v_max)},
+        )
+    corners, evidence = selected
+    refined = _refine_black_quad(mask, corners, cfg)
+    if refined is None:
+        return TrayResult(False, msg="黑线四边形拟合后边缘覆盖不足，拒绝自动授权",
+                          method="hsv_black_line", quality={"v_max": float(v_max)})
+    corners, sides = refined
+    final_evidence = _candidate_evidence(hsv[..., 2], evidence_mask, corners, cfg)
+    if final_evidence is None:
+        final_evidence = evidence
+    if undistort is not None:
+        corrected = _refine_black_quad(mask, corners, cfg, transform=undistort)
+        if corrected is None:
+            return TrayResult(
+                False, msg="去畸变后的黑线四边形拟合失败",
+                method="hsv_black_line", quality={"v_max": float(v_max)},
+            )
+        corners, sides = corrected
+
+    aspect_err, perspective = _candidate_aspect(corners, cfg)
+    area = cv2.contourArea(corners.reshape(-1, 1, 2).astype(np.float32)) / float(h * w)
+    reliable = (
+        final_evidence["contrast"] >= float(cfg.get("black_min_contrast", 15))
+        and final_evidence["mean_coverage"] >= float(cfg.get("black_min_coverage", 0.25))
+    )
+    quality = dict(final_evidence)
+    quality.update({
+        "v_max": float(v_max),
+        "segments": float(segment_count),
+        "clusters": float(len(clusters)),
+        "reliable": 1.0 if reliable else 0.0,
+    })
+    result = TrayResult(
+        True, corners, round(float(aspect_err), 4), round(float(area), 3),
+        "", sides, method="hsv_black_line", quality=quality,
+    )
+    tol = float(cfg.get("aspect_tol", 0.08))
+    allowed = max(tol, 0.25 if perspective > 0.04 else tol)
+    if check_aspect and aspect_err > allowed:
+        result.ok = False
+        result.msg = f"黑线四边形长宽比误差 {aspect_err:.0%} 超过容差"
+    return result
+
+
 def detect_tray(frame: np.ndarray, cfg: Dict,
                 undistort: Optional[Callable[[np.ndarray], np.ndarray]] = None,
                 *, check_aspect: bool = True) -> TrayResult:
-    """在一帧里找白色托盘, 返回去畸变像素下的四个角 (TL TR BR BL)。"""
+    """在一帧里定位托盘，返回去畸变像素下的四个角 (TL TR BR BL)。"""
     if frame is None or frame.size == 0:
         return TrayResult(False, msg="无图像")
+    locator = str(cfg.get("locator", "white_region")).strip().lower()
+    if locator in ("hsv_black_line", "black_line", "black_lines"):
+        return _detect_hsv_black_lines(frame, cfg, undistort, check_aspect)
+    if locator not in ("white_region", "white", "white_blob"):
+        return TrayResult(False, msg=f"未知托盘定位方式: {locator}")
     h, w = frame.shape[:2]
     mask = white_mask(frame, int(cfg.get("white_s_max", 70)), int(cfg.get("white_v_min", 0)))
     pts = _largest_blob(mask)
@@ -277,7 +733,8 @@ def detect_tray(frame: np.ndarray, cfg: Dict,
     o = outer_tray_pts(cfg)
     expect = (o[1, 0] - o[0, 0]) / max(1e-6, o[3, 1] - o[0, 1])
     err = abs(meas / expect - 1)
-    res = TrayResult(True, corners, round(float(err), 4), round(float(area), 3), "", sides)
+    res = TrayResult(True, corners, round(float(err), 4), round(float(area), 3),
+                     "", sides, method="white_region")
     tol = float(cfg.get("aspect_tol", 0.08))
     # 相机斜看: 对边长度明显不等 (梯形), 简单长宽比不再可靠, 放宽到 25%
     persp = max(abs(top - bot) / max(top, bot, 1e-6), abs(lef - rig) / max(lef, rig, 1e-6))
@@ -294,6 +751,9 @@ def observation_reliable(res: TrayResult) -> bool:
     """确认四条拟合边都有覆盖；四边形拟合的回退线不可用于抓取授权。"""
     if not res.ok or res.corners is None or res.sides is None:
         return False
+    if (res.method == "hsv_black_line"
+            and float(res.quality.get("reliable", 0.0)) < 0.5):
+        return False
     q = np.asarray(res.corners)
     if q.shape != (4, 2) or not np.isfinite(q).all() or len(res.sides) != 4:
         return False
@@ -305,9 +765,17 @@ def observation_reliable(res: TrayResult) -> bool:
             return False
         along = (pts - a) @ d / length**2
         offset = np.abs((pts[:, 0] - a[0]) * d[1] - (pts[:, 1] - a[1]) * d[0]) / length
-        # 覆盖每边的中段，且支持点应接近实际拟合直线。
-        if any(np.count_nonzero((along >= low) & (along < high) & (offset <= 2.0)) < 2
-               for low, high in ((0.15, 0.35), (0.35, 0.55), (0.55, 0.75), (0.75, 0.85))):
+        inliers = offset <= 2.0
+        if int(inliers.sum()) < 8:
+            return False
+        # 工件可能遮挡一条边的一端: 至少覆盖 4 个采样带中的 2 个, 且支撑沿边跨过
+        # 足够长度, 避免把仅靠两端外推的回退直线当成真实托盘边界。
+        bands = ((0.15, 0.35), (0.35, 0.55), (0.55, 0.75), (0.75, 0.85))
+        if sum(np.count_nonzero(inliers & (along >= low) & (along < high)) >= 2
+               for low, high in bands) < 2:
+            return False
+        span = float(along[inliers].max() - along[inliers].min())
+        if span < 0.35:
             return False
     return True
 
@@ -658,14 +1126,48 @@ def snap_corners(frame: np.ndarray, quad: np.ndarray, cfg: Dict,
                  undistort: Optional[Callable[[np.ndarray], np.ndarray]] = None,
                  max_move: float = 0.06) -> Dict:
     """
-    手点/粗给的内框四角 (原始像素, TL TR BR BL) -> 吸附到附近的白色区域边缘。
-    只在手点四边形外扩一圈的范围内找白色; 任一角移动超过对角线的 max_move 就全部保留手点。
-    白色区域的边界是「壁顶内沿」(远端看得到内壁, 近端被壁顶挡住), 所以吸附结果在壁顶高度。
+    手点/粗给的四角 (原始像素, TL TR BR BL) -> 吸附到附近定位边界。
+    白色模式吸附到白色区域，HSV 黑线模式吸附到黑色定位线；
+    任一角移动超过对角线的 max_move 就全部保留手点。
     返回 {"ok", "corners"(原始像素), "moved_px", "msg"}
     """
     q = order_corners(quad)
     h, w = frame.shape[:2]
     diag = float(np.linalg.norm(q[2] - q[0]))
+    locator = str(cfg.get("locator", "white_region")).strip().lower()
+    if locator in ("hsv_black_line", "black_line", "black_lines"):
+        mask, v_max = black_line_mask(
+            frame,
+            int(cfg.get("black_s_max", 140)),
+            int(cfg.get("black_v_max", 0)),
+            float(cfg.get("black_min_contrast", 15)) * 0.4,
+        )
+        if undistort is not None:
+            ys, xs = np.nonzero(mask)
+            raw_points = np.float32(np.column_stack((xs, ys)))
+            undistorted_points = undistort(raw_points)
+            fitted = _refine_black_quad(mask, q, cfg, transform=undistort)
+            if fitted is not None:
+                snapped = _distort_back(
+                    fitted[0], raw_points, undistorted_points
+                )
+            else:
+                snapped = None
+        else:
+            fitted = _refine_black_quad(mask, q, cfg)
+            snapped = None if fitted is None else fitted[0]
+        if snapped is None:
+            return {"ok": False, "corners": q.tolist(),
+                    "msg": f"附近没有找到完整黑线定位框 (v_max={v_max}), 保留手点位置"}
+        snapped = order_corners(snapped)
+        moved = np.linalg.norm(snapped - q, axis=1)
+        ok = bool((moved <= max_move * diag).all())
+        out = snapped if ok else q
+        msg = (f"已吸附到黑线, 四角移动 {np.round(moved, 1).tolist()} px" if ok else
+               f"黑线吸附移动过大 ({np.round(moved, 1).tolist()} px), 全部保留手点位置")
+        return {"ok": ok, "corners": np.round(out, 2).tolist(),
+                "moved_px": np.round(moved, 2).tolist(), "msg": msg}
+
     c = q.mean(0)
     grow = q + (q - c) * 0.08
     region = np.zeros((h, w), np.uint8)

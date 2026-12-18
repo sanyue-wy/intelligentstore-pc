@@ -442,6 +442,12 @@ class CoordinateCalibrator(VisionCalibrator):
                     return q
             except Exception:
                 logger.warning("tray.verify_px 格式错误: %r", verify)
+        if str(cfg.get("locator", "white_region")).strip().lower() in {
+            "hsv_black_line", "black_line", "black_lines",
+        }:
+            # 黑线在托盘上的位置与 fixed_px 手工内框不是同一个几何边界，
+            # 不能把内框投影后当作黑线核验基准；必须用当前画面确认 verify_px。
+            return None
         z_fixed = float(cfg.get("fixed_z_mm") or 0)
         z_rim = float(cfg.get("rim_height_mm") or 0)
         outer = traymod.outer_tray_pts(cfg)
@@ -482,15 +488,13 @@ class CoordinateCalibrator(VisionCalibrator):
         res = traymod.detect_tray(frame, self.tray_cfg, undist, check_aspect=False) if fixed else (
             traymod.detect_tray(frame, self.tray_cfg, undist))
         reference = self._fixed_observation_reference() if fixed else tr.reference
-        # 暂时放开四边覆盖可靠性门槛: 只要 detect_tray 判定 ok 即视为有效观察。
-        # 恢复时改回: measured = traymod.observation_reliable(res)
-        measured = bool(res.ok)
+        measured = traymod.observation_reliable(res)
         ref_wh = (self.tray_cfg.get("fixed_px") or {}).get("image_size") if fixed else None
         tolerance = float(self.tray_cfg.get("jump_px", 4.0))
         if wh != tuple(ref_wh or self.image_size) or wh != self.image_size:
             reason = "tray_resolution_mismatch"
         elif not measured:
-            reason = "tray_observation_lost"
+            reason = "tray_observation_unreliable" if res.ok else "tray_observation_lost"
         elif reference is None or not np.isfinite(tolerance) or tolerance <= 0:
             reason = "tray_observation_reference_missing"
         else:
@@ -523,7 +527,8 @@ class CoordinateCalibrator(VisionCalibrator):
         st = self.tray_status
         st.update({"enabled": True, "fixed": fixed, "ok": self.tray_H is not None,
                    "detect_ok": measured, "msg": res.msg or reason,
-                   "aspect_err": res.aspect_err, "area_ratio": res.area_ratio, "fails": tr.fails})
+                   "aspect_err": res.aspect_err, "area_ratio": res.area_ratio,
+                   "method": res.method, "quality": dict(res.quality), "fails": tr.fails})
         if tr.event:
             st["event"] = tr.event
         return st

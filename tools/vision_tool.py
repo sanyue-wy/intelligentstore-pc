@@ -16,7 +16,7 @@
     * [Scan] 按比赛方式做一次多帧融合识别;  [Snap] 保存原图 (训练数据、量化校准图)
     * 点击画面: 像素对应的机械臂坐标 + HSV 值
     * 点哪去哪 (--arm): 机械臂开到点击位置上方停住 0.8s 再取消 (不下潜不夹取), 肉眼验标定
-    * 托盘: 白色托盘自动定位 + 托盘坐标系 (内框尺寸/外沿/参考点/机械臂轴向), 叠加显示检测结果
+    * 托盘: 白色区域或 HSV 黑线自动定位 + 托盘坐标系 (内框尺寸/外沿/参考点/机械臂轴向), 叠加显示检测结果
     * 畸变: 棋盘格逐张拍摄 + 计算内参; 或用托盘直边估计畸变; 可切换去畸变画面对比
     * 标定/ROI: 点击画面加标定点 (托盘模式下作为参考点; --arm 时自动读取机械臂坐标), 手动 ROI
     * 相机: 曝光/增益/白平衡滑块实时生效, 一键写回 vision_config.json
@@ -289,8 +289,9 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <span class="dim">(0 = 按托盘底面算; 点货物顶面时填实际抓取高度, 例如 30mm 货 × 0.6 = 18, 用来验高度投影)</span></span></div>
 <div class="pane" id="p_cal"><button id="bc" onclick="mode('calib')">标定模式</button><button id="br" onclick="mode('roi')">ROI 模式</button><span id="extra"></span>
  <p>标定: 托盘内均匀放 9 个标记, 逐个点击并输入机械臂坐标 (--arm 时自动读取当前位置)。ROI: 依次点击托盘轮廓。</p><b>标定点</b><div id="cp"></div></div>
-<div class="pane" id="p_tray"><p>托盘坐标系: 原点 = 画面左上方的内框角, +x 沿画面向右, +y 沿画面向下。画面里绿框 = 检测到的白色外边界 (红 = 本帧没检测到), 青框 = 推算的内框, 红/绿箭头 = 托盘 +x/+y, 紫叉 = 参考点。</p>
- <label><input type="checkbox" id="tr_en"> 启用托盘模式</label> <label><input type="checkbox" id="tr_roi"> 托盘内框自动作 ROI</label><br>
+<div class="pane" id="p_tray"><p>托盘坐标系: 原点 = 画面左上方的内框角, +x 沿画面向右, +y 沿画面向下。画面里绿框 = 检测到的定位边界 (红 = 本帧没检测到), 青框 = 推算的内框, 红/绿箭头 = 托盘 +x/+y, 紫叉 = 参考点。</p>
+ <label><input type="checkbox" id="tr_en"> 启用托盘模式</label> <label><input type="checkbox" id="tr_roi"> 托盘内框自动作 ROI</label>
+ <label>定位方式 <select id="tr_loc"><option value="white_region">白色区域轮廓</option><option value="hsv_black_line">HSV 黑色定位线</option></select></label><br>
  内框 W (左右) <input id="tr_w" size="5"> mm  H (上下) <input id="tr_h" size="5"> mm<br>
  外沿 rim <input id="tr_rim" size="4"> mm (白色外边界到内框)  壁高 <input id="tr_rh" size="4"> mm
  镜头高 <input id="tr_ch" size="5"> mm (镜头光心到托盘底面的垂直高度; 和反算值差得多会报警)<br>
@@ -298,10 +299,10 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  机械臂 +Y = <select id="tr_ay"><option>tray_y</option><option>-tray_y</option><option>tray_x</option><option>-tray_x</option></select> (≥2 个参考点时自动求, 此项忽略)<br>
  <b>参考点</b> (托盘坐标 → 机械臂坐标; 也可在「标定/ROI」页点击画面添加):<div id="tr_refs"></div>
  托盘 x,y <input id="tr_rt" size="9" placeholder="20,30"> 机械臂 x,y <input id="tr_rr" size="9" placeholder="150,-20"> <button onclick="trref()">加参考点</button><br>
- <button onclick="trsave()">保存并应用</button><button onclick="trdet()">重新检测托盘</button><button onclick="trk1(false)">用托盘直边估计畸变</button><button onclick="trk1(true)">估计并写入</button>
+ <button onclick="trsave()">保存并应用</button><button onclick="trdet()">重新检测托盘</button><button onclick="trverify()">确认当前定位基准</button><button onclick="trk1(false)">用托盘直边估计畸变</button><button onclick="trk1(true)">估计并写入</button>
  <p><b>固定托盘 (托盘不动时推荐)</b>: 点「点四角」, 在画面上依次点托盘<b>内框底面</b>的四个角 (顺序随意), 点满 4 个自动保存, 之后不再自动检测托盘。
  相机斜着看时托盘是梯形, 必须点四角 (矩形 x,y,w,h 只适合正对)。青框应贴住内框, 红/绿箭头从左上内角出发。</p>
- <label><input type="checkbox" id="fx_snap" checked> 自动吸附到白色边缘 (= 壁顶内沿, 需填壁高)</label> 不吸附时点的是 <select id="fx_z"><option value="0">底面内角</option><option value="rim">壁顶内沿</option></select>
+ <label><input type="checkbox" id="fx_snap" checked> 自动吸附到当前定位边界 (白色外沿或黑线, 按壁顶高度计算)</label> 不吸附时点的是 <select id="fx_z"><option value="0">底面内角</option><option value="rim">壁顶内沿</option></select>
  <button id="bfx" onclick="mode('corners')">点四角</button><button onclick="fxoff()">取消固定 (恢复自动检测)</button> <span id="fxst"></span><br>
  透视 <select id="tr_ps"><option value="auto">auto (按相机位姿, 斜看也准)</option><option value="off">off (旧公式)</option></select>
  焦距 <input id="tr_f" size="5" placeholder="自动"> px (一般留空)
@@ -347,6 +348,7 @@ function tab(t){for(let k of ['st','cal','tray','dist','cam','col','scr','run'])
  if(t=='cam'){camget();wbget()}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
+ $('tr_loc').value=d.cfg.locator||'white_region';
  $('tr_w').value=d.cfg.inner_w_mm||'';$('tr_h').value=d.cfg.inner_h_mm||'';$('tr_rim').value=d.cfg.rim_mm||0;$('tr_rh').value=d.cfg.rim_height_mm||0;$('tr_ch').value=d.cam_height_mm||0;
  $('tr_ps').value=d.cfg.perspective||'auto';$('tr_f').value=d.cfg.focal_px||'';
  $('fxst').innerText=d.cfg.fixed_px&&Object.keys(d.cfg.fixed_px).length?('已固定: '+JSON.stringify(d.cfg.fixed_px.corners||d.cfg.fixed_px)):'未固定 (自动检测)';
@@ -354,9 +356,10 @@ async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!
 function trrefs(){$('tr_refs').innerHTML=(TR.ref_points||[]).map((r,i)=>`${i+1}: 托盘(${r.tray_mm}) → 机械臂(${r.robot_mm}) ${r.src||''} <a href="#" onclick="TR.ref_points.splice(${i},1);trrefs();return false">删</a>`).join('<br>')||'(无)'}
 function trref(){let t=$('tr_rt').value.split(/[ ,，]+/).map(Number),r=$('tr_rr').value.split(/[ ,，]+/).map(Number);if(t.length<2||r.length<2||t.concat(r).some(isNaN)){alert('格式: x,y');return}
  TR.ref_points=(TR.ref_points||[]).concat([{tray_mm:t.slice(0,2),robot_mm:r.slice(0,2),src:'manual'}]);trrefs()}
-async function trsave(){let d=await post('/api/tray',{enabled:$('tr_en').checked,auto_roi:$('tr_roi').checked,inner_w_mm:$('tr_w').value,inner_h_mm:$('tr_h').value,rim_mm:$('tr_rim').value,
+async function trsave(){let d=await post('/api/tray',{enabled:$('tr_en').checked,auto_roi:$('tr_roi').checked,locator:$('tr_loc').value,inner_w_mm:$('tr_w').value,inner_h_mm:$('tr_h').value,rim_mm:$('tr_rim').value,
  rim_height_mm:$('tr_rh').value,cam_height_mm:$('tr_ch').value,perspective:$('tr_ps').value,focal_px:$('tr_f').value,axes:[$('tr_ax').value,$('tr_ay').value],ref_points:TR.ref_points||[]});$('trst').innerText=JSON.stringify(d,null,1)}
 async function trdet(){let d=await post('/api/tray/redetect');$('trst').innerText=JSON.stringify(d,null,1)}
+async function trverify(){if(!confirm('把当前多帧识别到的定位边界设为核验基准? 只在托盘已放好、画面稳定时确认。'))return;let d=await post('/api/tray/verify',{});$('trst').innerText=JSON.stringify(d,null,1);trget()}
 async function trk1(save){if(save&&!confirm('用托盘直边估计的畸变覆盖当前内参? (已用棋盘格标定的话不要覆盖)'))return;let d=await post('/api/tray/k1',{save});$('trst').innerText=JSON.stringify(d,null,1)}
 async function chget(){let d=await J('/api/chess');$('ch_c').value=d.cols;$('ch_r').value=d.rows;$('ch_s').value=d.square;$('undv').checked=d.view_undist;$('chst').innerText=`已拍 ${d.n} 张  当前${d.undistort?'已有':'没有'}内参`}
 async function chsnap(){let d=await post('/api/chess/snap',{cols:+$('ch_c').value,rows:+$('ch_r').value,square:+$('ch_s').value});$('chst').innerText=d.ok?`已保存, 共 ${d.n} 张`:d.error}
@@ -369,7 +372,7 @@ async function chclear(){if(!confirm('删除已拍的棋盘格图片?'))return;l
 let FX=[];
 async function fxoff(){if(!confirm('取消固定托盘, 恢复自动检测?'))return;let d=await post('/api/tray/fixed',{off:true});$('trst').innerText=JSON.stringify(d,null,1);trget()}
 function mode(m){M=(M==m)?'view':m;roi=[];FX=[];$('bc').className=M=='calib'?'on':'';$('br').className=M=='roi'?'on':'';$('bfx').className=M=='corners'?'on':'';
- if(M=='corners')$('msg').innerText='依次点托盘内框的 4 个角 (顺序随意)';
+ if(M=='corners')$('msg').innerText='依次点定位框的 4 个角 (顺序随意)';
  $('extra').innerHTML=M=='calib'?'<button onclick="csolve()">求解并保存</button><button onclick="cclear()">清空</button>':
  M=='roi'?'<button onclick="rsave()">保存 ROI</button><button onclick="rclear()">清除 ROI</button>':'';refresh()}
 $('v').onclick=async e=>{let r=$('v').getBoundingClientRect();let k=$('v').naturalWidth/r.width;
@@ -899,14 +902,20 @@ def cmd_web(args):
     def tray_get():
         cal = svc.calibrator
         keys = ("enabled", "inner_w_mm", "inner_h_mm", "rim_mm", "rim_height_mm", "axes", "ref_points", "auto_roi",
-                "fixed_px", "fixed_z_mm", "perspective", "focal_px")
+                "fixed_px", "fixed_z_mm", "verify_px", "perspective", "focal_px", "locator",
+                "black_s_max", "black_v_max", "black_min_contrast", "black_min_length_ratio",
+                "black_max_gap_ratio", "black_angle_tol_deg", "black_corridor_px", "black_min_coverage")
         return {"cfg": {k: cal.tray_cfg.get(k) for k in keys}, "status": cal.tray_status,
                 "cam_height_mm": cal.cam_height_mm, "undistort": cal.camera_matrix is not None}
 
     def tray_set(body):
         cal = svc.calibrator
         upd = {k: body[k] for k in ("enabled", "inner_w_mm", "inner_h_mm", "rim_mm", "rim_height_mm",
-                                    "axes", "ref_points", "auto_roi", "perspective", "focal_px") if k in body}
+                                    "axes", "ref_points", "auto_roi", "perspective", "focal_px",
+                                    "locator", "black_s_max", "black_v_max", "black_min_contrast",
+                                    "black_min_length_ratio", "black_max_gap_ratio",
+                                    "black_angle_tol_deg", "black_corridor_px",
+                                    "black_min_coverage") if k in body}
         if "focal_px" in upd:
             try:
                 upd["focal_px"] = float(upd["focal_px"]) if upd["focal_px"] not in ("", None) else None
@@ -915,6 +924,18 @@ def cmd_web(args):
         for k in ("inner_w_mm", "inner_h_mm", "rim_mm", "rim_height_mm"):
             if k in upd:
                 upd[k] = float(upd[k] or 0)
+        for k in ("black_s_max", "black_v_max", "black_min_contrast",
+                  "black_min_length_ratio", "black_max_gap_ratio",
+                  "black_angle_tol_deg", "black_corridor_px", "black_min_coverage"):
+            if k in upd:
+                try:
+                    upd[k] = float(upd[k])
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": f"{k} 必须是数字"}
+        if "locator" in upd:
+            upd["locator"] = str(upd["locator"] or "").strip().lower()
+            if upd["locator"] not in ("white_region", "hsv_black_line"):
+                return {"ok": False, "error": "locator 只支持 white_region 或 hsv_black_line"}
         if "cam_height_mm" in body:
             cal.cam_height_mm = float(body["cam_height_mm"] or 0)
         try:
@@ -954,9 +975,9 @@ def cmd_web(args):
         z = body.get("z", 0)
         rim_h = float(cal.tray_cfg.get("rim_height_mm") or 0)
         if snap_ok:
-            # 白色区域的边界 = 壁顶内沿 (远端能看到内壁, 近端被壁顶挡住), 所以吸附后的四角在壁顶高度
+            # 现有定位线与白色外沿都位于壁顶；吸附后统一按壁高计算。
             z = "rim"
-            snap_msg += f"; 吸附到的是壁顶内沿, 按壁高 {rim_h} mm 计算" + ("" if rim_h > 0 else " (请填壁高!)")
+            snap_msg += f"; 吸附结果按壁顶高度 {rim_h} mm 计算" + ("" if rim_h > 0 else " (请填壁高!)")
         z_mm = rim_h if z == "rim" else float(z or 0)
         st = cal.configure_tray({"enabled": True, "fixed_z_mm": z_mm,
                                  "fixed_px": {"corners": np.round(q, 1).tolist(), "image_size": [w, h]}})
@@ -975,6 +996,51 @@ def cmd_web(args):
             svc._update_tray(svc.get_fresh_frames(5, 3.0))
         cal.save_config()
         return {"ok": bool(cal.tray_status.get("ok")), "status": cal.tray_status}
+
+    def tray_verify():
+        """Explicitly accept the current stable detection as the live reference."""
+        from vision.tray import detect_tray, observation_reliable
+
+        cal = svc.calibrator
+        if not cal.tray_mode:
+            return {"ok": False, "error": "托盘模式未开启"}
+        frames = svc.get_fresh_frames(3, 2.0)
+        if len(frames) < 2:
+            return {"ok": False, "error": "新鲜画面不足，无法确认稳定定位基准"}
+        undist = cal._undistort if cal.camera_matrix is not None else None
+        observations = []
+        for frame in frames:
+            result = detect_tray(
+                frame, cal.tray_cfg, undist,
+                check_aspect=not bool(cal.tray_cfg.get("fixed_px")),
+            )
+            if observation_reliable(result):
+                observations.append(result.corners)
+        if len(observations) < 2:
+            return {"ok": False, "error": "当前画面未连续可靠定位到托盘，未修改核验基准"}
+        stack = np.stack(observations)
+        reference = np.median(stack, axis=0)
+        jump = float(cal.tray_cfg.get("jump_px", 4.0))
+        spread = float(np.linalg.norm(stack - reference, axis=2).max())
+        if not np.isfinite(spread) or spread > jump:
+            return {"ok": False,
+                    "error": f"连续画面托盘角点波动 {spread:.1f}px，超过 {jump:.1f}px，未修改基准"}
+        old_verify = [list(point) for point in cal.tray_cfg.get("verify_px") or []]
+        cal.configure_tray({"verify_px": np.round(reference, 2).tolist()})
+        with svc._detect_lock:
+            svc._update_tray(frames)
+        if not cal.tray_status.get("verified"):
+            reason = (cal.tray_status.get("authorization_reason")
+                      or "新基准复核失败，已恢复旧基准")
+            cal.configure_tray({"verify_px": old_verify})
+            with svc._detect_lock:
+                svc._update_tray(frames)
+            return {"ok": False, "error": reason}
+        cal.save_config()
+        return {"ok": True, "samples": len(observations),
+                "max_spread_px": round(spread, 2),
+                "verify_px": np.round(reference, 2).tolist(),
+                "status": cal.tray_status}
 
     def tray_k1(save):
         from vision.tray import estimate_k1
@@ -1446,6 +1512,8 @@ def cmd_web(args):
                 self._json(tray_fixed(self._body()))
             elif u == "/api/tray/redetect":
                 self._json(tray_redetect())
+            elif u == "/api/tray/verify":
+                self._json(tray_verify())
             elif u == "/api/tray/k1":
                 self._json(tray_k1(bool(self._body().get("save"))))
             elif u == "/api/chess/snap":
