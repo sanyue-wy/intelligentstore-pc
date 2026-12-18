@@ -3,8 +3,28 @@
 C=${CONTAINER:-intelligentstoring}
 D="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-help}" in
-  start|web)  # 统一网页调试台，默认 127.0.0.1:8090；比赛模式下应先关闭
-              shift; docker exec -it -w /app "$C" python3 tools/vision_tool.py web "$@" ;;
+  start|web)  # 统一网页调试台；子进程随本次命令会话退出
+              shift
+              docker exec -it -w /app "$C" bash -c '
+                server_pid=
+                cleanup() {
+                  status=$?
+                  trap - EXIT INT TERM HUP
+                  if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
+                    kill -TERM "$server_pid" 2>/dev/null || true
+                  fi
+                  if [ -n "$server_pid" ]; then
+                    wait "$server_pid" 2>/dev/null || true
+                  fi
+                  exit "$status"
+                }
+                trap cleanup EXIT
+                trap "exit 130" INT
+                trap "exit 143" TERM HUP
+                python3 tools/vision_tool.py web "$@" &
+                server_pid=$!
+                wait "$server_pid"
+              ' web "$@" ;;
   shell)      docker exec -it $C bash -c 'cd /app && exec bash' ;;
   log)        docker exec $C tail -f /tmp/run_main.log ;;
   stop)       docker exec $C bash -c 'pkill -f "[r]un_competition.py"; pkill -f "[v]ision_tool"' 2>/dev/null; echo "程序已停止" ;;

@@ -60,8 +60,8 @@ class AutoPickAuthorization:
     cancelled: Optional[Callable[[], bool]] = None
 
     @contextmanager
-    def guard(self):
-        with self.vision.auto_pick_write_guard(self.target) as verdict:
+    def guard(self, *, permit=False):
+        with self.vision.auto_pick_write_guard(self.target, permit=permit) as verdict:
             if self.cancelled is not None and self.cancelled():
                 yield False, "任务已停止"
             else:
@@ -120,6 +120,7 @@ class IntelligentSortingClient(SortingClientBase):
         self._mock_dev: Optional[MockSTM32] = None
         self._is_mock: bool = False
         self.motion_calib_path = None
+        self.last_send_error: str = ""
         self._tx_lock = threading.Lock()
         self._manual_move = None
         self._auto_move = None
@@ -445,8 +446,13 @@ class IntelligentSortingClient(SortingClientBase):
         """Validate the exact frame immediately before transport, including retries."""
         frame_bytes = bytes(frame_bytes)
         cmd = unpack_cmd(frame_bytes)
-        if cmd is None or not self.is_connected:
+        if cmd is None:
+            self.last_send_error = "无效命令帧"
             return False
+        if not self.is_connected:
+            self.last_send_error = "未连接"
+            return False
+        self.last_send_error = ""
         flag = cmd.flags
         protective = (flag in (CmdFlags.NONE, CmdFlags.ESTOP, CmdFlags.CANCEL, CmdFlags.CLEAR)
                       or (flag == CmdFlags.Z_MOTION and cmd.z_cmd == ZCmd.UP)
@@ -463,11 +469,14 @@ class IntelligentSortingClient(SortingClientBase):
                     reason = self._motion_denial(cmd, limits, auto_pick, manual_permit)
                     if reason:
                         logger.warning("拒绝运动 flags=%s task=%s: %s", flag, cmd.task_id, reason)
+                        self.last_send_error = reason
                         return False
-                with (auto_pick.guard() if auto_pick is not None and not protective
+                with (auto_pick.guard(permit=(flag == CmdFlags.PERMIT))
+                      if auto_pick is not None and not protective
                       else nullcontext((True, ""))) as (allowed, reason):
                     if not allowed:
                         logger.warning("拒绝自动抓取 task=%s: %s", cmd.task_id, reason)
+                        self.last_send_error = reason or "自动抓取授权无效"
                         return False
                     if flag in (CmdFlags.MOTION, CmdFlags.ESTOP, CmdFlags.CLEAR, CmdFlags.CANCEL):
                         self._manual_move = self._auto_move = None
@@ -475,8 +484,10 @@ class IntelligentSortingClient(SortingClientBase):
                         self._mock_dev.receive_cmd_frame(frame_bytes)
                     elif self._serial and self._serial.is_open:
                         if self._serial.write(frame_bytes) != len(frame_bytes):
+                            self.last_send_error = "串口写入不完整"
                             return False
                     else:
+                        self.last_send_error = "串口未就绪"
                         return False
                     if flag == CmdFlags.MOTION:
                         if auto_pick is None:
@@ -493,7 +504,9 @@ class IntelligentSortingClient(SortingClientBase):
                 except Exception:
                     pass
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("发送命令异常: %s", e)
+            self.last_send_error = "发送异常: %s" % e
             return False
 
     def _motion_denial(self, cmd, limits, auto_pick, manual_permit):
@@ -509,7 +522,9 @@ class IntelligentSortingClient(SortingClientBase):
                                     or cmd.storage_cmd not in tuple(StorageCmd)
                                     or (cmd.storage_cmd == StorageCmd.GOTO_SLOT and cmd.storage_param not in range(6))):
             return "无效托盘或储物格指令"
-        if limits is None:
+        requires_xy_limits = (flag in (CmdFlags.MOTION, CmdFlags.PERMIT)
+                              or auto_pick is not None)
+        if requires_xy_limits and limits is None:
             return "机械臂限位缺失或无效"
         if flag == CmdFlags.MOTION:
             verdict = check_point(cmd.target_x_mm, cmd.target_y_mm, limits, require_limits=True)
@@ -559,10 +574,12 @@ class IntelligentSortingClient(SortingClientBase):
         发送通用下行指令，支持 ACK 确认与自动超时重试
         每次尝试均分配推进序列号，避免因单次丢包导致下位机静默去重死锁
         """
+        self.last_send_error = ""
         if flags & CmdFlags.MOTION:
             verdict = check_motion_xy(x_mm, y_mm, self.motion_calib_path)
             if not verdict.ok:
                 logger.warning("拒绝运动 task=%s: %s", task_id, verdict.reason)
+                self.last_send_error = verdict.reason
                 return False
         for _ in range(retries + 1):
             seq = self._next_seq()
@@ -583,6 +600,7 @@ class IntelligentSortingClient(SortingClientBase):
                 frame = pack_cmd(cmd)
             except (ValueError, TypeError, OverflowError, struct.error):
                 logger.warning("无法编码下行指令 task=%s", task_id)
+                self.last_send_error = "无法编码下行指令"
                 return False
 
             ack_ev = threading.Event()

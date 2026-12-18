@@ -375,6 +375,9 @@ class _StubCommClient:
 
     def __init__(self):
         self.moves = []
+        self.last_send_error = ""
+        self.on_raw_tx_callbacks = []
+        self.on_raw_rx_callbacks = []
 
     def send_move(self, tid, x, y, timeout_ms=10000, wait_ack=False):
         self.moves.append((tid, float(x), float(y)))
@@ -414,6 +417,44 @@ class CommMoveLimitTest(_EnvGuard):
         r = dbg.send({"cmd": "move", "tid": 0, "x": 900.0, "y": 900.0})
         self.assertFalse(r["ok"])
         self.assertEqual(len(client.moves), 0)
+
+    def test_local_send_rejection_reason_is_logged_and_returned(self):
+        from webui.comm_debug import CommDebug
+        client = _StubCommClient()
+
+        def reject_z_down():
+            client.last_send_error = "机械臂限位缺失或无效"
+            return False
+
+        client.send_z_down = reject_z_down
+        dbg = CommDebug(client=client)
+        r = dbg.send({"cmd": "z_down"})
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "机械臂限位缺失或无效")
+        logs = dbg.snapshot()["logs"]
+        self.assertTrue(any("发送 z_down -> 拒绝: 机械臂限位缺失或无效" in e["text"]
+                            for e in logs))
+        self.assertFalse(any(e["kind"] == "tx" for e in logs))
+
+    def test_send_timeout_without_reason_still_reports_no_response(self):
+        from webui.comm_debug import CommDebug
+        client = _StubCommClient()
+        client.send_z_down = lambda: False
+        dbg = CommDebug(client=client)
+        r = dbg.send({"cmd": "z_down"})
+        self.assertEqual(r["error"], "无响应")
+        logs = dbg.snapshot()["logs"]
+        self.assertTrue(any("发送 z_down -> 无响应" in e["text"] for e in logs))
+
+    def test_log_tail_returns_full_400_entries(self):
+        from webui.comm_debug import CommDebug
+        dbg = CommDebug(client=_StubCommClient())
+        for i in range(450):
+            dbg._log("ev", "entry %d" % i)
+        logs = dbg.snapshot()["logs"]
+        self.assertEqual(len(logs), 400)
+        self.assertEqual(logs[0]["text"], "entry 50")
+        self.assertEqual(logs[-1]["text"], "entry 449")
 
 
 # ---------------------------------------------------------------------------- A3: 指纹

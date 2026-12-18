@@ -49,6 +49,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
+from webui.white_map import WhiteMapHTTP, sample_color, validate_samples, validate_base_domain  # noqa: E402
+
 import logging  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -270,6 +272,7 @@ button{margin:2px;padding:6px 10px;background:#335;color:#fff;border:0;border-ra
 button.on{background:#a60}table{border-collapse:collapse}td,th{border:1px solid #444;padding:2px 5px}
 pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:auto}.bad{color:#f66}.ok{color:#3d8}.hint{color:#fa4}
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
+.wbmap-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.wbmap-grid label{display:flex;align-items:center;justify-content:space-between;gap:4px}.wbmap-grid input{width:70px;min-width:0}#wbmap summary{cursor:pointer;padding:6px 0}#wbmap button:disabled{opacity:.5;cursor:wait}#wbmap input:focus-visible,#wbmap button:focus-visible{outline:2px solid #fa4;outline-offset:2px}@media(max-width:650px){.wbmap-grid{grid-template-columns:1fr}}
 input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
 <body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
@@ -316,13 +319,42 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <pre id="chst"></pre></details>
  <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label>
  <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
-<div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p>
- 曝光 us <input type="range" id="exp" min="100" max="40000" step="100" oninput="$('expv').innerText=this.value"> <span id="expv"></span><br>
- 增益 dB <input type="range" id="gain" min="0" max="24" step="0.5" oninput="$('gainv').innerText=this.value"> <span id="gainv"></span><br>
- 白平衡 K <input type="range" id="wb" min="2500" max="7500" step="100" oninput="$('wbv').innerText=this.value"> <span id="wbv"></span><br>
+<div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p><p class="dim">每行“发送”只应用该项、不保存；需要持久保存请用下方按钮。</p>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:88px" oninput="camSync('exp','number')"><button type="button" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv"></span></div>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
  <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><pre id="camst"></pre>
- <div style="border-top:1px solid #444;margin-top:12px;padding-top:8px"><b>托盘白基准</b>
- <p class="dim">托盘参考增益用于 HSV 颜色投票。参数应用后，下一次 Scan 更新样本数和增益。</p>
+ <section id="wbmap" style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="wm_title">
+ <b id="wm_title">白基准空间地图</b>
+ <p class="dim">将空白托盘底面划为网格，冻结当前光照下的局部增益。空间地图启用时优先于全局白基准；不匹配时不回退全局。请先锁定曝光、增益、相机白平衡并完成托盘标定。</p>
+ <label><input type="checkbox" id="wm_enabled"> 启用空间地图</label>
+ <div class="wbmap-grid">
+ <label>网格行 rows <input id="wm_rows" type="number" min="2" max="32" step="1" value="8"></label>
+ <label>网格列 cols <input id="wm_cols" type="number" min="2" max="32" step="1" value="8"></label>
+ <label>采集帧数 frames <input id="wm_frames" type="number" min="3" max="60" step="1" value="25"></label>
+ <label>补偿强度 strength <input id="wm_strength" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+ </div>
+ <details><summary>高级采样与增益参数</summary><div class="wbmap-grid">
+ <label>S 上限 s_max <input id="wm_s_max" type="number" min="0" max="255" step="1" value="70"></label>
+ <label>V 下限 v_min <input id="wm_v_min" type="number" min="0" max="255" step="1" value="150"></label>
+ <label>V 上限 v_max <input id="wm_v_max" type="number" min="0" max="255" step="1" value="245"></label>
+ <label>每格最少像素 min_pixels <input id="wm_min_pixels" type="number" min="1" step="1" value="40"></label>
+ <label>每格有效比例 min_fraction <input id="wm_min_fraction" type="number" min="0" max="1" step="0.05" value="0.2"></label>
+ <label>最少有效格覆盖率 min_valid_fraction <input id="wm_min_valid_fraction" type="number" min="0" max="1" step="0.05" value="0.75"></label>
+ <label>最少有效帧比例 min_frame_fraction <input id="wm_min_frame_fraction" type="number" min="0" max="1" step="0.05" value="0.8"></label>
+ <label>最大帧间波动 max_temporal_cv <input id="wm_max_temporal_cv" type="number" min="0" max="1" step="0.01" value="0.04"></label>
+ <label>增益下限 gain_min <input id="wm_gain_min" type="number" min="0.5" max="1" step="0.01" value="0.85"></label>
+ <label>增益上限 gain_max <input id="wm_gain_max" type="number" min="1" max="2" step="0.01" value="1.15"></label>
+ </div></details>
+ <button type="button" onclick="wbmapact('config',false)">应用地图参数</button><button type="button" onclick="wbmapact('config',true)">应用并保存地图参数</button>
+ <p class="dim">保存参数不采集地图。修改相机、几何或网格采样参数后须重建；启用与强度不要求重建。先应用参数，再单独建立地图；日常识别不会更新地图。</p>
+ <label><input type="checkbox" id="wm_empty"> 我已清空白色托盘，保持现场光源和相机固定</label><br>
+ <button type="button" onclick="wbmapact('build')">建立并保存空盘地图</button><button type="button" onclick="wbmapact('load')">读取已保存地图</button><button type="button" onclick="wbmapget(false)">刷新地图状态</button>
+ <pre id="wm_status" role="status" aria-live="polite">尚未读取地图状态</pre>
+ <div id="wm_result" class="hint" role="status" aria-live="polite"></div>
+ </section>
+ <div style="border-top:1px solid #444;margin-top:12px;padding-top:8px"><b>托盘全局白基准（空间地图关闭时生效）</b>
+ <p class="dim">空间地图关闭时，全局参考增益用于 HSV 颜色投票。参数应用后，下一次 Scan 更新样本数和增益。参数保存不等于空盘地图采集。</p>
  <label><input type="checkbox" id="wbmode"> 启用白基准</label><br>
  S 饱和度上限 <input type="number" id="wb_smax" min="0" max="255" step="1" style="width:58px">
  V 亮度下限 <input type="number" id="wb_vmin" min="0" max="255" step="1" style="width:58px"><br>
@@ -330,7 +362,7 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  增益限幅 <input type="number" id="wb_gainmin" min="0.1" max="1.9" step="0.05" style="width:58px"> ~ <input type="number" id="wb_gainmax" min="0.2" max="2" step="0.05" style="width:58px"><br>
  <div id="wb_status" class="dim" aria-live="polite">读取托盘参考状态…</div>
  <button onclick="wbset(false)">仅本次应用</button><button onclick="wbset(true)">应用并保存参考参数</button></div></div>
-<div class="pane" id="p_col"><p>选颜色, 点击画面里该颜色的货物 (每色 5 点以上, 不同位置), 点「生成」写入 classes.json 并立即生效。<b>支持增量补录</b>: 每次只重算本次采到的颜色, 没采到的颜色沿用上次区间; 生成成功后采样列表自动清空, 下次只补采新颜色即可。要修改某个颜色, 重新采它再生成。
+<div class="pane" id="p_col"><p class="hint">颜色采样与识别共用校正域。地图失配时会阻止采样；改变地图、补偿强度或相机参数后，请清空旧采样并重新标定 HSV；切换空间补偿域时须补采旧区间涉及的全部颜色，不能把未采的旧阈值标成新域。</p><p>选颜色, 点击画面里该颜色的货物 (每色 5 点以上, 不同位置), 点「生成」写入 classes.json 并立即生效。<b>支持增量补录</b>: 每次只重算本次采到的颜色, 没采到的颜色沿用上次区间; 生成成功后采样列表自动清空, 下次只补采新颜色即可。要修改某个颜色, 重新采它再生成。
 <div class="dim">颜色冲突处理 (Scan 表格里「颜色冲突」列, 画面里洋红框 + 「冲突」字样): <b>按 HSV</b> = 接受 HSV 判定 (本类本次会话生效);
 <b>去颜色页重新采样</b> = 跳本页并预选该类名色, 重新点几处后先「预览区间」确认覆盖, 再「生成颜色区间」; <b>本类强制颜色</b> = 把 HSV 判定的颜色写进 classes.json 该类的 color (唯一写 color 的路径, 写前备份), 之后该类不再投票。详见 vision/QUICKSTART.md。</div></p>
  <select id="cname"><option>red</option><option>orange</option><option>yellow</option><option>green</option><option>light_blue</option><option>blue</option><option>purple</option><option>white</option><option>black</option><option>gray</option></select>
@@ -345,7 +377,7 @@ const $=id=>document.getElementById(id);
 async function J(u,o){let r=await fetch(u,o);return r.json()}
 function post(u,b){return J(u,{method:'POST',body:JSON.stringify(b||{})})}
 function tab(t){for(let k of ['st','cal','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
- if(t=='cam'){camget();wbget()}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
+ if(t=='cam'){camget();wbget();wbmapget(false)}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
  $('tr_loc').value=d.cfg.locator||'white_region';
@@ -377,7 +409,7 @@ function mode(m){M=(M==m)?'view':m;roi=[];FX=[];$('bc').className=M=='calib'?'on
  M=='roi'?'<button onclick="rsave()">保存 ROI</button><button onclick="rclear()">清除 ROI</button>':'';refresh()}
 $('v').onclick=async e=>{let r=$('v').getBoundingClientRect();let k=$('v').naturalWidth/r.width;
  let u=Math.round((e.clientX-r.left)*k),v=Math.round((e.clientY-r.top)*k);
- if($('colmode').checked){let d=await post('/api/color/add',{u,v,color:$('cname').value});collist();$('msg').innerText=`采样 ${$('cname').value}: H=${d.h} S=${d.s} V=${d.v}`;return}
+ if($('colmode').checked){let d=await post('/api/color/add',{u,v,color:$('cname').value});collist();$('msg').innerText=d.ok===false?('采样被阻止：'+(d.reason||d.error)):`采样 ${$('cname').value}: H=${d.h} S=${d.s} V=${d.v} 域=${d.domain} 地图=${d.map_id||'-'}`;return}
  if(M=='calib'){let a=await J('/api/arm');let def=a.ok?(a.x_mm+','+a.y_mm):'';
   let s=prompt(`像素(${u},${v}) 对应的机械臂坐标 x,y (mm)`+(TRAYMODE?' [托盘模式: 作为参考点]':'')+(a.ok?' [已读取机械臂当前位置]':''),def);if(!s)return;
   let [x,y]=s.split(/[ ,，]+/).map(Number);await post('/api/calib/add',{u,v,x,y});refresh();return}
@@ -387,7 +419,7 @@ $('v').onclick=async e=>{let r=$('v').getBoundingClientRect();let k=$('v').natur
  if(M=='roi'){roi.push([u,v]);$('msg').innerText='ROI 点: '+JSON.stringify(roi);return}
  let hh=+($('gh').value||0);
  let d=await J('/api/pixel?u='+u+'&v='+v+'&h='+hh);let hsv=await J('/api/hsv?u='+u+'&v='+v);
- $('msg').innerText=`像素(${u},${v})${hh>0?` @高${hh}mm`:''} -> 机械臂(${d.x_mm}, ${d.y_mm}) mm   HSV=(${hsv.h},${hsv.s},${hsv.v})`;
+ $('msg').innerText=hsv.ok===false?('颜色采样不可用：'+(hsv.reason||hsv.error)):`像素(${u},${v})${hh>0?` @高${hh}mm`:''} -> 机械臂(${d.x_mm}, ${d.y_mm}) mm   HSV=(${hsv.h},${hsv.s},${hsv.v}) 域=${hsv.domain} 地图=${hsv.map_id||'-'} 原始HSV=${JSON.stringify(hsv.raw_hsv||{})}`;
  if($('goto').checked){if(!confirm(`机械臂开到 (${d.x_mm}, ${d.y_mm}) 上方? 确认周围无障碍`))return;$('msg').innerText+='  移动中...';
   let g=await post('/api/goto',{u,v,h:hh});$('msg').innerText=g.ok?`到位: 目标(${g.target}) 实际(${g.reached}) 偏差 ${g.err_mm} mm — 看夹爪是否正对货物中心`:'失败: '+g.error}}
 async function scan(){$('msg').innerText='扫描中...';let d=await post('/api/scan');
@@ -410,9 +442,11 @@ async function csolve(){let d=await post('/api/calib/solve');$('msg').innerText=
 async function cclear(){await post('/api/calib/clear');refresh()}
 async function rsave(){let d=await post('/api/roi',{points:roi});$('msg').innerText=JSON.stringify(d);roi=[]}
 async function rclear(){let d=await post('/api/roi',{points:[]});$('msg').innerText=JSON.stringify(d);roi=[]}
-async function camget(){let c=await J('/api/camera');for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){if(c[k[1]]!=null){$(k[0]).value=c[k[1]];$(k[0]+'v').innerText=c[k[1]]}else $(k[0]+'v').innerText='自动'}
+async function camget(){let c=await J('/api/camera');for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){let r=$(k[0]),n=$(k[0]+'n');if(c[k[1]]!=null){r.value=c[k[1]];n.value=c[k[1]];$(k[0]+'v').innerText=c[k[1]]}else{n.value='';$(k[0]+'v').innerText='自动'}}
  $('camst').innerText=JSON.stringify(c,null,1)}
 async function camset(save){let d=await post('/api/camera',{exposure_us:+$('exp').value,gain_db:+$('gain').value,wb_kelvin:+$('wb').value,save});$('camst').innerText=JSON.stringify(d,null,1)}
+function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=n.value===''?'自动':n.value}
+async function camsetOne(key,id){let n=$(id+'n');if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);$('camst').innerText=JSON.stringify(d,null,1)}
 async function collist(){let d=await J('/api/color/list');$('cols').innerText=d.samples.map(s=>`${s.color}: H${s.h} S${s.s} V${s.v}`).join('\n')||'(无采样)'}
 function colreport(d,preview){
  let hsv=d.hsv||{},bins=hsv.hue_bins||[],by={};
@@ -445,6 +479,15 @@ async function colsolve(){
  $('msg').innerText=d.note||'已生成';
 }
 async function colclear(){await post('/api/color/clear');$('cols').innerText='';$('msg').innerText='已清空待生成采样，已保存的区间不变'}
+const WM_KEYS=['rows','cols','frames','strength','s_max','v_min','v_max','min_pixels','min_fraction','min_valid_fraction','min_frame_fraction','max_temporal_cv','gain_min','gain_max'];
+let WM_BUSY=false,WM_LOADED=false,WM_SETTINGS=null;
+function wbmapbusy(on){WM_BUSY=on;for(const el of document.querySelectorAll('#wbmap input,#wbmap button'))el.disabled=on}
+function wbmapvalues(){let b={enabled:$('wm_enabled').checked};for(const k of WM_KEYS){let el=$('wm_'+k);if(!el.checkValidity()||el.value.trim()==='')throw Error('请检查 '+k+' 的取值');b[k]=Number(el.value);if(!Number.isFinite(b[k]))throw Error(k+' 必须是有限数值')}return b}
+function wbmapreason(reason){let r=String(reason||'');const hints={disabled:'空间地图已关闭；如启用旧全局白基准则使用全局补偿',map_missing:'尚无地图：锁定成像、完成托盘标定并清空托盘后建立地图',ready:'地图与当前相机、几何和采样参数匹配',camera_unavailable:'相机不可用：请检查连接并恢复图像',camera_frame_unavailable:'未收到图像：请检查相机连接',camera_controls_unlocked:'成像未锁定：为曝光、增益和白平衡设置有限数值并成功发送',camera_control_not_applied:'硬件未确认控制成功：请发送该项，查看相机是否支持手动控制',tray_calibration_required:'托盘标定无效：先完成托盘定位与标定',map_incompatible:'地图与相机、几何或采样参数不匹配：请重建，或读取匹配地图',map_source_generation_changed:'相机采集代际已变化：请读取匹配地图或重建',white_map_capture_timeout:'新鲜原图不足：检查相机帧率与连接后重试',white_map_capture_not_fresh:'采集帧不新鲜：检查相机后重新建图',white_map_capture_camera_changed:'采集期间相机发生变化：固定相机后重试',white_map_capture_configuration_changed:'采集期间参数发生变化：停止修改后重新建图'};let key=Object.keys(hints).find(k=>r===k||r.startsWith(k+':'));return key?hints[key]+' ['+r+']':r||'无'}
+function wbmaprender(d){let m=d.map||{},s=d.settings||{},lines=[d.active?'空间补偿：已生效':'空间补偿：未生效', '原因：'+wbmapreason(d.reason), '网格覆盖：'+(m.valid_cells??'-')+'/'+(m.total_cells??'-')+'（'+(m.valid_fraction==null?'-':(m.valid_fraction*100).toFixed(1)+'%')+'）', '地图版本 / ID：'+(m.id||m.map_id||'-'), '图像尺寸：'+JSON.stringify(m.image_shape||null), '配置路径（只读）：'+(d.path||s.path||'-')];if(d.busy)lines.push('操作中：'+d.busy);if(d.imaging||d.controls||d.camera_controls)lines.push('成像控制：'+JSON.stringify(d.imaging||d.controls||d.camera_controls));if(d.last_error)lines.push('最近失败：'+d.last_error);$('wm_status').innerText=lines.join('\n')}
+async function wbmaprequest(url,body){let r=await fetch(url,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),d=await r.json();if(!r.ok||d.ok===false)throw Error(wbmapreason(d.reason||d.error||('HTTP '+r.status)));return d}
+async function wbmapget(fill){if(WM_BUSY)return;wbmapbusy(true);try{let d=await wbmaprequest('/api/wb/map');wbmaprender(d);if(fill||!WM_LOADED){WM_SETTINGS=d.settings||{};$('wm_enabled').checked=!!WM_SETTINGS.enabled;for(const k of WM_KEYS)if(WM_SETTINGS[k]!=null)$('wm_'+k).value=WM_SETTINGS[k];WM_LOADED=true}$('wm_result').innerText=d.busy?'其他请求正在操作地图，请稍后刷新。':''}catch(e){$('wm_result').innerText='读取失败：'+e.message+'。表单未改变。'}finally{wbmapbusy(false)}}
+async function wbmapact(action,save){if(WM_BUSY)return;let body={};try{if(action==='config')body={...wbmapvalues(),save:!!save};if(action==='build'){if(!$('wm_empty').checked)throw Error('请先清空托盘并勾选空盘确认');let current=wbmapvalues();if(!WM_SETTINGS||Object.keys(current).some(k=>current[k]!==WM_SETTINGS[k]))throw Error('参数尚未应用，请先点击“应用地图参数”');if(!confirm('确认空盘、光源与相机固定？将独立采集新鲜原图并替换已保存地图；期间不会扫描或发送抓取目标。'))return;body={empty_confirmed:true}}}catch(e){$('wm_result').innerText=e.message;return}wbmapbusy(true);$('wm_result').innerText=action==='build'?'正在采集空盘地图，请勿放入物体或改动成像配置…':'正在操作…';try{let d=await wbmaprequest('/api/wb/map/'+action,body);wbmaprender(d);if(action==='config'){WM_SETTINGS=d.settings||body;WM_LOADED=true}$('wm_result').innerText=action==='build'?'空盘地图已建立并保存。请在当前颜色域重新采样颜色。':action==='load'?'已读取保存的地图；是否生效请看状态。':save?'地图参数已应用并保存；未采集地图。':'地图参数已应用（未保存）；未采集地图。';if(action==='build')$('wm_empty').checked=false}catch(e){$('wm_result').innerText='操作失败：'+e.message+'。表单和旧地图保留，请修正原因后重试。'}finally{wbmapbusy(false)}}
 async function wbget(){
  let d=await J('/api/wb');
  $('wbmode').checked=!!d.enabled;
@@ -525,6 +568,7 @@ def cmd_web(args):
     svc = build_service(args, continuous=True)
     calib_pts = []
     color_samples = []
+    white_map_http = WhiteMapHTTP(svc)
     arm = {"client": None, "task": 200, "lock": threading.Lock()}
     from UI.run_report import RUNS_DIR, list_runs
     if args.arm:
@@ -552,8 +596,12 @@ def cmd_web(args):
         from webui.settings import SettingsDebug
         from communication import create_comm_client as _mk_client
         try:
-            _shared_client = _mk_client()
-            _shared_client.motion_calib_path = svc.calibrator.config_path
+            # 同一串口只能有一个读取者: 若 --arm 已连接下位机则复用同一 client,
+            # 否则两个 client 同时读 /dev/ttyACM* 会互相抢字节, 状态帧被拆散导致"无 ACK"。
+            _shared_client = arm.get("client")
+            if _shared_client is None:
+                _shared_client = _mk_client()
+                _shared_client.motion_calib_path = svc.calibrator.config_path
         except Exception:
             _shared_client = None
         # A2: 把 calibrator 交给 /comm 页, MOVE 才能在发送前用 vision/limits.py 的同一检查函数拦越界
@@ -710,8 +758,14 @@ def cmd_web(args):
         from vision.cameras import apply_controls
         vals = {k: body[k] for k in ("exposure_us", "gain_db", "wb_kelvin") if body.get(k) is not None}
         cam = svc.camera
-        res = apply_controls(cam, vals) if cam else {}
+        # Avoid rewriting identical values: UVC drivers may shift color on control writes.
+        changed = {k: v for k, v in vals.items() if svc._cam_cfg.get(k) != v}
+        res = apply_controls(cam, changed) if cam and changed else {}
         svc._cam_cfg.update(vals)
+        # Record only controls actually attempted; unchanged values were deliberately not written.
+        record_controls = getattr(svc, "white_map_camera_controls_applied", None)
+        if callable(record_controls) and changed:
+            record_controls(changed, res)
         saved = ""
         if body.get("save"):
             from vision.config import DEFAULT_CONFIG_PATH
@@ -781,9 +835,12 @@ def cmd_web(args):
         if not color_samples:
             return {"ok": False, "error": "还没有采样点, 先在画面上点几处货物"}
         try:
+            domain = validate_samples(svc, color_samples)
+            validate_base_domain(data.get("hsv", {}), color_samples, domain)
             new = solve_hsv(color_samples, data.get("hsv", {}))
-        except ValueError as e:
+        except (ValueError, RuntimeError) as e:
             return {"ok": False, "error": str(e)}
+        new["correction_domain"] = domain
         stats, warns = _color_stats(new)
         used = len(color_samples)
         if dry_run:
@@ -796,9 +853,13 @@ def cmd_web(args):
         try:
             from vision import gates as _gates
             cam = dict(getattr(svc, "_cam_cfg", None) or getattr(svc.cfg, "camera", {}) or {})
-            new["imaging_fp"] = _gates.imaging_fp(cam)
-        except Exception as e:                    # 指纹算不出来不能挡住颜色标定本身
-            log.warning("imaging_fp 计算失败 (颜色区间仍会保存): %s", e)
+            new["imaging_fp"] = _gates.imaging_fp(cam, color_domain=domain.get("color_domain"))
+            if domain.get("color_domain") is not None:
+                new["color_domain"] = domain["color_domain"]
+            else:
+                new.pop("color_domain", None)
+        except Exception as e:
+            return {"ok": False, "error": "颜色成像域验证失败，请重新采样: " + str(e)}
         if os.path.exists(meta_path):
             import shutil
             shutil.copy(meta_path, meta_path + ".bak")
@@ -1356,9 +1417,12 @@ def cmd_web(args):
                 x, y = svc.calibrator.pixel_to_robot(float(q["u"]), float(q["v"]), hh)
                 self._json({"x_mm": round(x, 1), "y_mm": round(y, 1)})
             elif u.path == "/api/hsv":
-                from vision.color_calib import sample_hsv
-                fr = svc.get_latest_raw_frame()
-                self._json(sample_hsv(fr, float(q["u"]), float(q["v"])) if fr is not None else {})
+                try:
+                    self._json(sample_color(svc, svc.get_latest_raw_frame(), q["u"], q["v"]))
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e), "reason": str(e)}, 400)
+                except RuntimeError as e:
+                    self._json({"ok": False, "error": str(e), "reason": str(e)}, 409)
             elif u.path == "/api/conf":
                 eng = getattr(svc.detector, "engine", None)
                 if eng is not None:
@@ -1375,6 +1439,9 @@ def cmd_web(args):
                 self._json(camera_get())
             elif u.path == "/api/wb":
                 self._json(wb_get())
+            elif u.path == "/api/wb/map":
+                result, code = white_map_http.status()
+                self._json(result, code)
             elif u.path == "/api/tray":
                 self._json(tray_get())
             elif u.path == "/calib_board.pdf":
@@ -1486,15 +1553,28 @@ def cmd_web(args):
                 self._json(camera_set(self._body()))
             elif u == "/api/wb":
                 self._json(wb_set(self._body()))
+            elif u in ("/api/wb/map/config", "/api/wb/map/build", "/api/wb/map/load"):
+                origin = self.headers.get("Origin")
+                host = self.headers.get("Host", "")
+                if (self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site" or
+                        (origin is not None and (urlparse(origin).scheme not in ("http", "https") or
+                                                 urlparse(origin).netloc != host))):
+                    self._json({"ok": False, "reason": "拒绝跨站地图操作，请在调试台原页面操作"}, 403)
+                    return
+                result, code = white_map_http.post(u.rsplit("/", 1)[-1], self._body())
+                self._json(result, code)
             elif u == "/api/color/add":
-                from vision.color_calib import sample_hsv
                 b = self._body()
-                fr = svc.get_latest_raw_frame()
-                smp = sample_hsv(fr, float(b["u"]), float(b["v"])) if fr is not None else {}
-                if smp:
-                    smp.update(color=b.get("color", "red"), u=b["u"], v=b["v"])
-                    color_samples.append(smp)
-                self._json(smp)
+                try:
+                    smp = sample_color(svc, svc.get_latest_raw_frame(), b["u"], b["v"])
+                    if smp:
+                        smp.update(color=b.get("color", "red"), u=b["u"], v=b["v"])
+                        color_samples.append(smp)
+                    self._json(smp)
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e), "reason": str(e)}, 400)
+                except RuntimeError as e:
+                    self._json({"ok": False, "error": str(e), "reason": str(e)}, 409)
             elif u == "/api/color/clear":
                 color_samples.clear()
                 self._json({"ok": True})

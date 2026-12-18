@@ -23,6 +23,7 @@
     IS_VISION_BACKEND=yolo     视觉后端 (默认 yolo, 无模型时自动退回 HSV)
     STM_PORT=/dev/ttyACM0      串口 (缺省自动发现)
     ALLOW_MOCK=1               串口打不开时用仿真下位机 (仅联调! 比赛勿开)
+    IS_VIRTUAL_STM=1           强制使用虚拟下位机 MockSTM32, 并为检测结果启用模拟抓取授权 (仅联调)
     USE_SYNTHETIC_CAM=1        用仿真相机 (仅联调)
     SCAN_FRAMES=5              每次扫描融合帧数
     EXPECTED_TOTAL=12          已知货物总数时填写, 达到即结束 (省去最后的空盘确认)
@@ -58,6 +59,7 @@ from UI.start_trigger import StartTrigger
 from UI.run_page import RunPage
 from UI.run_report import RunReport
 from UI.precheck import run_precheck, summarize
+from UI.virtual_stm import VirtualPickGate, virtual_stm_enabled
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("competition")
@@ -144,6 +146,7 @@ class CompetitionApp:
         self.stop_round = threading.Event()
         self.planner = None
         self.report = None
+        self._virtual_gate = None
         self._jpg_cache = (-1, None)
         self._png_cache = (None, None)
 
@@ -249,6 +252,9 @@ class CompetitionApp:
 
     # ================================================================== 启动
     def _connect(self) -> bool:
+        if virtual_stm_enabled():
+            self.event("虚拟下位机联调模式 (IS_VIRTUAL_STM=1): 强制连接 MockSTM32, 不访问真实串口", "warn")
+            return self.client.connect_mock()
         port = os.environ.get("STM_PORT") or None          # None -> 自动发现
         for attempt in range(1, 4):
             try:
@@ -355,6 +361,10 @@ class CompetitionApp:
         self.ui.update_status(0, "开始分拣", 0, stage="分拣中")
 
         result = "完成"
+        virtual_active = virtual_stm_enabled() and getattr(self.client, "is_mock", False)
+        self._virtual_gate = VirtualPickGate() if virtual_active else None
+        if virtual_active:
+            self.event("虚拟下位机联调: 检测结果仅替换抓取授权证明, 仍走 planner -> controller -> 32B 协议 -> MockSTM32", "warn")
         empty_rounds = uncertain = 0
         fail_spots = []
         spot_fails = []                 # [[u, v, 次数]] 同一位置累计失败 (抖料后货物没动也算同一位置)
@@ -366,6 +376,8 @@ class CompetitionApp:
                 if EXPECTED_TOTAL and self.total_done >= EXPECTED_TOTAL:
                     break
                 targets, frame = self.vision.scan(SCAN_FRAMES)
+                if virtual_active:
+                    targets = self._virtual_gate.authorize_targets(targets)
                 self.scan_n += 1
                 ann, _ = self.vision.get_latest_frame_and_targets()
                 scan_img = report.save_scan_image(ann, self.scan_n, raw=frame, targets=targets)
@@ -378,7 +390,8 @@ class CompetitionApp:
                     continue
                 empty_rounds = 0
 
-                checked = [(target, self.vision.validate_auto_pick(target)) for target in targets]
+                authority = self._virtual_gate if virtual_active else self.vision
+                checked = [(target, authority.validate_auto_pick(target)) for target in targets]
                 eligible = [target for target, (allowed, _) in checked if allowed]
                 if not eligible:
                     result = "托盘或候选待确认"
@@ -409,7 +422,7 @@ class CompetitionApp:
 
                 # A new scan revokes the previous batch. Do not prefetch while its
                 # MOVE/PERMIT is pending. Rescan after the firmware task terminates.
-                authorization = AutoPickAuthorization(self.vision, t, cancelled=self.stop_round.is_set)
+                authorization = AutoPickAuthorization(authority, t, cancelled=self.stop_round.is_set)
                 res = self.controller.sort_one(t.x_mm, t.y_mm, slot, auto_pick=authorization)
                 item = dict(seq=seq if res.success else None, label=name, category=t.category,
                             conf=t.confidence, slot=slot + 1, u=t.u_pixel, v=t.v_pixel,

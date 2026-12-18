@@ -26,8 +26,8 @@ docker exec intelligentstoring bash -lc 'cd /app && python3 -m unittest \
 ### 3. 调试模式
 
 ```bash
-./is.sh stop
 ./is.sh web --arm        # 连下位机；不连用 ./is.sh web
+# Ctrl+C 结束本次网页进程；退出后容器不保留该调试服务
 # 浏览器 http://<板子IP>:8090；口令见启动日志或 tools/.web_token
 ```
 

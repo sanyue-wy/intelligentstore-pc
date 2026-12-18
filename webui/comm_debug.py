@@ -145,7 +145,7 @@ class CommDebug:
         d["logs"] = self._tail()
         return d
 
-    def _tail(self, n=80):
+    def _tail(self, n=400):
         with self._lock:
             return list(self.logs[-n:])
 
@@ -204,9 +204,24 @@ class CommDebug:
         if not fn:
             return {"ok": False, "error": "未知命令: %s" % cmd}
         try:
+            c.last_send_error = ""
+        except Exception:
+            pass
+        try:
             ok = fn()
         except Exception as e:
             self._log("ev", "命令 %s 异常: %s" % (cmd, e))
             return {"ok": False, "error": str(e)}
-        self._log("ev", "发送 %s -> %s" % (cmd, "ACK" if ok else "无响应"))
-        return {"ok": bool(ok), "cmd": cmd}
+        if ok:
+            self._log("ev", "发送 %s -> ACK" % cmd)
+            return {"ok": True, "cmd": cmd}
+        reason = ""
+        try:
+            reason = str(getattr(c, "last_send_error", "") or "")
+        except Exception:
+            pass
+        if reason:
+            self._log("ev", "发送 %s -> 拒绝: %s" % (cmd, reason))
+            return {"ok": False, "cmd": cmd, "error": reason}
+        self._log("ev", "发送 %s -> 无响应" % cmd)
+        return {"ok": False, "cmd": cmd, "error": "无响应"}

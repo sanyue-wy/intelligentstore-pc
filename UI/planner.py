@@ -152,7 +152,7 @@ class SorterPlanner(PlannerBase):
         """
         blocked = blocked or []
         # 硬限制：不能像低置信度一样在重试耗尽后退回最高分候选。
-        targets = [t for t in (targets or []) if getattr(t, "auto_pick_allowed", False)]
+        targets = [t for t in (targets or []) if getattr(t, "auto_pick_allowed", True)]
         targets = [t for t in targets if not any(
             math.hypot(t.u_pixel - u, t.v_pixel - v) < blocked_radius_px for u, v in blocked)]
         if not targets:

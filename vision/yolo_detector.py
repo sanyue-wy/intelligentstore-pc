@@ -560,10 +560,14 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         """只推理不精定位 (实时预览用)。"""
         self.det_rejects = []
         self.last_frame_rejects = []
+        if bgr_frame is None or bgr_frame.size == 0:
+            return []
         if not self._engine_ready():
             return self._hsv_fallback(bgr_frame)
+        dets = self._infer(bgr_frame)
+        # 空间回调在_vote_color逐帧验证；关闭空间地图时保留旧预览全局缓存行为。
         return [self._build_target(bgr_frame, d, i + 1, refine=False)
-                for i, d in enumerate(self._infer(bgr_frame))]
+                for i, d in enumerate(dets)]
 
     def _match_radius(self, det: Detection, match_px: float) -> float:
         """多帧融合的匹配半径 (A5)。
@@ -882,7 +886,11 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             tgt.diagnostics["template_set"] = template_set
         if info_missing:
             tgt.diagnostics["info_missing"] = True
-        if self.wb_enabled:
+        if self._spatial_enabled():
+            info = getattr(self, "_spatial_last_info", {})
+            tgt.diagnostics.update({"wb_mode": info.get("mode", "identity"),
+                                    "wb_map_id": info.get("map_id"), "wb_reason": info.get("reason", "not_run")})
+        elif self.wb_enabled:
             # A6: 白基准状态 (关闭时不写任何键 -> 关掉后 diagnostics 也逐字段不变)
             tgt.diagnostics.update({"wb_reason": self._wb_info.get("reason"),
                                     "wb_pixels": self._wb_info.get("pixels", 0),
@@ -989,6 +997,8 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         像素不足 ``wb_min_pixels`` -> **沿用上次增益**。
         只写 self._wb_gain, 不动任何图像; 应用点在 _vote_color 的裁剪图。
         """
+        if self._spatial_enabled():
+            return  # 空间模式冻结map，绝不日常重采或重复叠加旧全局增益。
         if not getattr(self, "wb_enabled", False) or frame is None or getattr(frame, "size", 0) == 0:
             return
         poly = self._tray_region()
@@ -1025,8 +1035,19 @@ class YoloWorkpieceDetector(WorkpieceDetector):
                               "target": round(target, 1)})
         logger.info("托盘白基准增益 BGR=%s (白斑 %d px)", [round(float(g), 3) for g in gain], n)
 
-    def _apply_wb(self, crop: np.ndarray) -> np.ndarray:
-        """A6: 把缓存增益乘到颜色投票用的裁剪图上 (不改原帧)。"""
+    def _spatial_enabled(self):
+        return bool(getattr(getattr(self, "cfg", None), "color", {}).get("wb_spatial", {}).get("enabled", False))
+
+    def _apply_wb(self, crop: np.ndarray, origin=(0, 0), image_shape=None) -> np.ndarray:
+        """颜色域唯一入口；crop位置属于原始整帧，不改变模型/几何/精定位输入。"""
+        if self._spatial_enabled():
+            corrector = getattr(self, "_spatial_color_corrector", None)
+            if corrector is None:
+                self._spatial_last_info = {"mode": "identity", "map_id": None, "reason": "map_service_unavailable"}
+                return crop.copy()
+            corrected, metadata = corrector(crop, origin=origin, image_shape=image_shape or crop.shape)
+            self._spatial_last_info = metadata
+            return corrected
         gain = getattr(self, "_wb_gain", None)
         if not getattr(self, "wb_enabled", False) or gain is None or crop.size == 0:
             return crop
@@ -1035,7 +1056,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
 
     def _vote_color(self, frame, x1, y1, x2, y2, mask, thin: bool = False) -> str:
         # A6: 白基准增益只作用在这张「颜色投票用的裁剪图」上; 送模型/精定位用的仍是原图
-        roi = self._apply_wb(frame[y1:y2, x1:x2])
+        roi = self._apply_wb(frame[y1:y2, x1:x2], origin=(x1, y1), image_shape=frame.shape)
         if roi.size == 0:
             return "unknown"
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)

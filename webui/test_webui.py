@@ -124,6 +124,18 @@ class WebuiTest(unittest.TestCase):
         self.assertEqual(fd.snapshot()["targets"], [])
         c.disconnect()
 
+    def test_flow_plan_reports_pending_reason(self):
+        svc = FakeSvc()
+        fd = FlowDebug(svc, target_to_dict=lambda t: {"label": t.label})
+        r = fd.scan()
+        self.assertEqual(r["stat"], {"n": 2})
+        for t in fd.targets:
+            t.auto_pick_allowed = False
+            t.auto_pick_reason = "tray_observation_unreliable"
+        r = fd.plan()
+        self.assertFalse(r["ok"])
+        self.assertIn("tray_observation_unreliable", r["reason"])
+
     def test_run_page_http(self):
         from UI.run_page import RunPage
         port = free_port()

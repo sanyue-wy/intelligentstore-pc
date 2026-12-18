@@ -32,9 +32,9 @@
     "fourcc": "MJPG",
     "serial": "",
     "path": "",
-    "exposure_us": null,
-    "gain_db": null,
-    "wb_kelvin": null,
+    "exposure_us": 1400,
+    "gain_db": 12,
+    "wb_kelvin": 4000,
     "swap_rb": false,
     "stale_s": 2.0
   },
@@ -65,7 +65,7 @@
     "roi_mask_fill": "black",
     "hard_drop_roi_overlap": 0.0,
     "soft_roi_overlap": 0.0,
-    "soft_conf_cap": 0.40,
+    "soft_conf_cap": 0.4,
     "max_aspect_ratio": 0.0
   },
   "scan": {
@@ -83,6 +83,24 @@
     "keep": 300
   },
   "color": {
+    "wb_spatial": {
+      "enabled": false,
+      "path": "../records/calibration/white_reference_map.json",
+      "rows": 8,
+      "cols": 8,
+      "frames": 25,
+      "strength": 0.5,
+      "s_max": 70,
+      "v_min": 150,
+      "v_max": 245,
+      "min_pixels": 40,
+      "min_fraction": 0.2,
+      "min_valid_fraction": 0.75,
+      "min_frame_fraction": 0.8,
+      "max_temporal_cv": 0.04,
+      "gain_min": 0.85,
+      "gain_max": 1.15
+    },
     "source": "hsv",
     "tray_white_balance": true,
     "wb_gain_min": 0.7,

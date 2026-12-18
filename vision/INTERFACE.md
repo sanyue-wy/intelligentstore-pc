@@ -378,3 +378,37 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `VisionServiceBase.capabilities` | 默认 `VisionCapabilities()` | `VisionService.capabilities` 返回 `extra={"camera_type","engine"}`，且恒为 `supports_hsv_tuning=True` |
 | `VisionServiceBase` 抽象方法集 | 未声明 `camera`、`camera_connected`、`detect_now`、`self_check`、`gate_report`、`set_camera_config` | 实现类提供这些公开成员，上层直接使用 |
 | `VisionBackend.camera_factory` | 后端可提供相机工厂 | `VisionService` 实际用 `create_camera(cfg)`，不使用后端的 `camera_factory` |
+
+
+## 白基准空间地图（2026-12-17）
+
+本节是 `color.wb_spatial` 的新增契约；原有 `/api/wb` 仍只负责旧全局白基准参数。视觉页“相机”内提供空间地图的参数、空盘建图和状态，普通流程复位不得删除地图。
+
+### HTTP 与共享服务
+
+| 路由 | 服务入口 | 语义 |
+|---|---|---|
+| GET `/api/wb/map` | `VisionService.white_map_status()` | 返回设置、地图摘要、实际生效状态与不可用原因 |
+| POST `/api/wb/map/config` | `white_map_config(payload)` | 只更新白名单参数；`save` 区分本次应用与持久化；不接收文件路径 |
+| POST `/api/wb/map/build` | `white_map_build(payload)` | 要求 `empty_confirmed=true`；在检测锁下采新鲜原始帧、构建并保存；不调用 Scan 或发布可抓取目标 |
+| POST `/api/wb/map/load` | `white_map_load()` | 从可信配置固定路径读取已保存地图；不接受调用者指定路径 |
+
+写接口沿用网页调试台认证；参数错误、忙/不满足前置条件和读取/保存失败必须返回可行动原因，不得以 HTTP 成功冒充建图成功。参数应用和地图采集是不同操作。地图建立/加载失败保留旧图，但旧图仍需通过当前身份校验才可生效。
+
+`white_map_status()` 的状态至少区分 `settings`（当前参数）、`map`（载入地图摘要或空）、`active`、`reason`、`path`。地图摘要包含身份、行列数、采集帧数、有效格数和覆盖率；不能将空间地图显示成一组整盘通道增益。
+
+### 图像与颜色域
+
+- 地图保存每格 BGR 白底参考、HSV 诊断统计和质量；低饱和白色 H 不参与色相差补偿。
+- 按托盘底面几何和裁剪图的原图位置读取连续局部增益，只用于 YOLO 后的 HSV 颜色投票；不改变原图、模型输入、精定位和坐标安全链。
+- `color_correct_frame(frame)` 返回 `(corrected_frame, metadata)`，让颜色采样与识别使用同一校正域；元数据标记模式和地图身份。不能混用旧地图、原始图和新地图的样本生成同一批颜色阈值。
+- 空间模式有效时不叠加旧全局白平衡；空间模式关闭才保留旧 `tray_white_balance` 行为。空间请求启用但地图无效时返回单位增益并明确告警，不静默改走在线全局补偿。
+- 纯 `hsv_color` 分割后端不在本次空间颜色投票接入范围，不能显示为已应用空间地图。
+
+### 持久化与失效
+
+设置保存在实际选择的视觉配置 `color.wb_spatial` 中；地图独立为版本化 JSON，相对地图路径以该配置目录解析，不依赖启动工作目录。地图只在显式空盘建图时更新，不在日常 Scan 过程中学习。
+
+地图身份覆盖图像尺寸、底面几何/托盘尺寸、相机成像参数、镜头/畸变和相关标定。身份不匹配或文件损坏时不可生效。光源是否被换掉仍需操作员确认，不能仅靠配置指纹自动证明。网格和取样参数变动需重建；强度变化不要求重采白底，但需核对分类阈值。
+
+默认空间模式关闭。默认参数与现场操作见根目录《调参文档.md》第6.2节。新增离线测试不代表已完成现场颜色准确率或机械臂安全验收。

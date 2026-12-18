@@ -67,8 +67,8 @@ _COMM_BODY = """
       <button class="btn sm" onclick="send('storage_slot',{slot:+$('slot').value})">GOTO_SLOT</button>
       <button class="btn sm" onclick="send('storage_step',{ccw:true})">步进 CCW</button>
       <button class="btn sm" onclick="send('storage_step',{ccw:false})">步进 CW</button></div>
-    <div class="row"><label>点动 x,y (mm)</label><input id="mx" type="number" step="0.1" value="0" style="width:76px">
-      <input id="my" type="number" step="0.1" value="0" style="width:76px">
+    <div class="row"><label>点动 x,y (mm)</label><input id="mx" type="number" step="0.1" value="80" style="width:76px">
+      <input id="my" type="number" step="0.1" value="120" style="width:76px">
       <button class="btn sm" onclick="move()">MOVE</button>
       <span class="muted">task_id=0 纯点动 · 绝对坐标</span></div>
     <div class="row muted">状态帧包含 state / busy / estop / alarm / res_flags / pick_ready / 当前坐标 / 储物盘槽位。</div>
@@ -120,7 +120,7 @@ async function send(cmd,extra){
   }
   let b=Object.assign({cmd:cmd},extra||{});
   let d=await post('/api/comm/send',b);
-  toast(cmd+(d.ok?' 有 ACK':' 无响应'+(d.error?' ('+d.error+')':'')),d.ok);refresh();
+  let msg=d.ok?(cmd+' 有 ACK'):((d.error&&d.error!=='无响应')?(cmd+' 拒绝: '+d.error):(cmd+' 无响应'));toast(msg,d.ok);refresh();
 }
 ports();poll(refresh,700);
 """
@@ -279,7 +279,7 @@ _SETTINGS_BODY = """
     <span class="muted" id="convhint"></span></div>
 </div>
 
-""" + _WIZARD_BODY + """
+
 <div class="card" style="margin-top:12px"><h3>任务进度与日志 <span class="sub">卡片 C</span></h3>
   <div class="row"><progress id="prog" value="0" max="100" style="width:320px"></progress>
     <span id="progtext" class="muted">空闲</span>
@@ -297,7 +297,8 @@ _SETTINGS_BODY = """
   </div>
   <div class="row"><label>classes.json</label><span id="classes"></span></div>
 </div>
-"""
+
+""" + _WIZARD_BODY
 
 _SETTINGS_JS = """
 let jobId='', jobSince=0, selectedStaged='', probeOk=false, remoteReady=false, lastKey='';

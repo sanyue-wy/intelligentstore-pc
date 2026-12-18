@@ -910,7 +910,7 @@ def run_compiler_remote(ws, cfg, prefix):
 def cmd_setup_remote(a):
     cfg = load_remote_cfg(a)
     if not cfg["remote"]:
-        die("用法: ./convert.sh --setup-remote 用户名@笔记本IP [--remote-type windows|linux] [--wsl-distro Ubuntu-22.04]")
+        die("用法: ./convert.sh --setup-remote 用户名@笔记本IP [--remote-type windows|linux] [--wsl-distro 与 wsl -l -v 一致的发行版名]")
     if a.remote_init:
         cfg["remote_init"] = a.remote_init
     save_remote_cfg(cfg)
@@ -941,8 +941,9 @@ def cmd_setup_remote(a):
             r = remote_run(cfg, "python3 -m pip install --user -U rdkx5-yolo-mapper")
             good, has_hb, _ = remote_probe(cfg)
         if not has_hb:
-            die("编译机没有 hb_mapper。在笔记本 WSL (Ubuntu 22.04, 自带 Python 3.10) 里执行:\n"
+            die("编译机没有 hb_mapper。请在配置的 WSL 发行版中安装与该环境 Python 兼容的 rdkx5-yolo-mapper:\n"
                 "   sudo apt install -y python3-pip && python3 -m pip install --user rdkx5-yolo-mapper\n"
+                "Ubuntu 22.04/Python 3.10 只是示例；请先确认 wsl_distro 与 wsl -l -v 一致，并在该环境中检查 hb_mapper。\n"
                 "或在板子上: ./convert.sh --setup-remote ... --install-remote")
     ok("编译机就绪。以后换 .pt 后直接 ./convert.sh")
 

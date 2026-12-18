@@ -41,6 +41,8 @@ import copy
 import json
 import logging
 import os
+
+from .white_reference import DEFAULT_SETTINGS as WHITE_MAP_DEFAULTS, validate_settings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -94,6 +96,7 @@ DEFAULTS: Dict[str, Any] = {
         #              model(应急: 直接用 model_color, 换颜色后失效)
         "source": "hsv",
         # A6 托盘白基准归一化 (默认关; 开启前现场未验证)
+        "wb_spatial": dict(WHITE_MAP_DEFAULTS, path="../records/calibration/white_reference_map.json"),
         "tray_white_balance": False,
         "wb_gain_min": 0.7, "wb_gain_max": 1.4, "wb_min_pixels": 200,
         # A1 冲突记忆: TTL(秒) + 比赛模式首次冲突压到的置信度 (必须 < COMMIT_CONF 0.45)
@@ -237,6 +240,9 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
     if env.get("IS_MATCH_PX_MIN"):
         scn["match_px_min"] = _num(env["IS_MATCH_PX_MIN"])
 
+    # 空间地图配置严格校验，错误设置不可悄悄启用；路径只允许可信配置提供。
+    col["wb_spatial"] = validate_settings(col.get("wb_spatial", {}))
+
     # 基本校验
     if not 0.05 <= float(mdl["conf"]) <= 0.95:
         warnings.append(f"model.conf={mdl['conf']} 不合理, 改为 0.40")
@@ -272,5 +278,5 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
                         require_info=bool(merged.get("require_info", False)),
                         camera=cam, model=mdl, detect=det,
                         scan=scn, record=rec, color=col,
-                        source=path if os.path.exists(path) else "(默认值)",
+                        source=os.path.abspath(path),
                         warnings=warnings)

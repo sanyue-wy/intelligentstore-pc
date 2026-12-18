@@ -38,6 +38,7 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -152,11 +153,71 @@ def ref_points_fp(data: Optional[Dict[str, Any]]) -> str:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
 
 
-def imaging_fp(cam: Optional[Dict[str, Any]]) -> str:
+_SPATIAL_DOMAIN_VERSION = 1
+_SPATIAL_ALGORITHM = "bgr-grid-v1"
+
+
+def _normalize_color_domain(domain: Dict[str, Any]) -> Dict[str, Any]:
+    """Whitelist the effective transform, never paths/timestamps/UI diagnostics."""
+    if not isinstance(domain, dict) or domain.get("mode") != "spatial":
+        raise ValueError("color domain must have mode='spatial'")
+    if (type(domain.get("version")) is not int
+            or domain["version"] != _SPATIAL_DOMAIN_VERSION
+            or domain.get("algorithm") != _SPATIAL_ALGORITHM):
+        raise ValueError("unsupported spatial color-domain version/algorithm")
+    map_id = domain.get("map_id")
+    if not isinstance(map_id, str) or not map_id.strip() or map_id != map_id.strip():
+        raise ValueError("spatial color domain requires a map_id")
+    out = {"mode": "spatial", "map_id": map_id,
+           "version": _SPATIAL_DOMAIN_VERSION, "algorithm": _SPATIAL_ALGORITHM}
+    for name, low, high in (("strength", 0.0, 1.0),
+                             ("gain_min", 0.5, 1.0), ("gain_max", 1.0, 2.0)):
+        value = domain.get(name)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not low <= value <= high or not math.isfinite(value)):
+            raise ValueError("invalid spatial color-domain " + name)
+        # Canonicalize int/float and signed zero without rounding away changes.
+        out[name] = float(value) if value else 0.0
+    return out
+
+
+def color_domain_from_white_map_status(status: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Normalize a *runtime-verified* ``service.white_map_status()`` snapshot.
+
+    Disabled returns None (the legacy imaging fingerprint). Enabled requires
+    active is True: settings/a path alone are never proof of a loaded, compatible
+    map or supported detector. Invalid/unknown state raises ValueError so both
+    threshold writers and gates fail closed instead of sealing the legacy domain.
+    This helper performs no I/O and never starts a camera or takes a frame.
+    """
+    if not isinstance(status, dict) or not isinstance(status.get("settings"), dict):
+        raise ValueError("white-map runtime status/settings unavailable")
+    settings = status["settings"]
+    if type(settings.get("enabled")) is not bool:
+        raise ValueError("white-map enabled state is not verified")
+    if not settings["enabled"]:
+        return None
+    if status.get("active") is not True:
+        raise ValueError(str(status.get("reason") or "white-map runtime is not active"))
+    summary = status.get("map")
+    if not isinstance(summary, dict):
+        raise ValueError("active white-map identity is missing")
+    return _normalize_color_domain({
+        "mode": "spatial", "map_id": summary.get("id"),
+        "version": summary.get("version"), "algorithm": summary.get("algorithm"),
+        "strength": settings.get("strength"),
+        "gain_min": settings.get("gain_min"), "gain_max": settings.get("gain_max"),
+    })
+
+
+def imaging_fp(cam: Optional[Dict[str, Any]],
+               color_domain: Optional[Dict[str, Any]] = None) -> str:
     """
     成像指纹: 颜色标定 (HSV 区间) 只在同一套成像参数下有效。
     由 exposure_us / gain_db / wb_kelvin / 分辨率 / 设备 / fourcc / swap_rb 派生。
     classes.json 的 hsv.imaging_fp 由颜色标定流程写入 (A4 负责), 这里只负责比对。
+    color_domain=None 保持旧 payload/指纹逐字不变; 空间域必须来自
+    color_domain_from_white_map_status(service.white_map_status())。
     """
     cam = cam or {}
     payload = {
@@ -168,6 +229,8 @@ def imaging_fp(cam: Optional[Dict[str, Any]]) -> str:
         "fourcc": str(cam.get("fourcc", "")),
         "swap_rb": bool(cam.get("swap_rb", False)),
     }
+    if color_domain is not None:
+        payload["color_domain"] = _normalize_color_domain(color_domain)
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
 
@@ -283,6 +346,12 @@ class GateReport:
                 "thresholds": self.thresholds, "sources": self.sources}
 
 
+def _spatial_requested(color: Optional[Dict[str, Any]]) -> bool:
+    settings = (color or {}).get("wb_spatial")
+    # Malformed nonempty settings must not silently become the legacy domain.
+    return bool(settings.get("enabled", False)) if isinstance(settings, dict) else bool(settings)
+
+
 # ============================================================================ 上下文
 @dataclass
 class Ctx:
@@ -301,6 +370,8 @@ class Ctx:
     vcfg_source: str = ""
     classes: Dict[str, Any] = field(default_factory=dict)
     race: bool = False
+    white_map_status: Optional[Dict[str, Any]] = None
+    white_map_error: str = ""
 
     def ref_points(self) -> List[Dict[str, Any]]:
         out = []
@@ -375,6 +446,17 @@ def build_context(service=None, calib_path: Optional[str] = None,
         except Exception as e:
             logger.warning("离线加载视觉配置失败 (%s)", e)
 
+    if _spatial_requested(ctx.vcfg_color):
+        if service is None:
+            ctx.white_map_error = "运行态空间基准尚未核验 (离线检查不加载地图/不采集画面)"
+        else:
+            try:
+                # Read the existing service snapshot only; never start/acquire here.
+                ctx.white_map_status = service.white_map_status()
+                if color_domain_from_white_map_status(ctx.white_map_status) is None:
+                    raise ValueError("空间地图已请求启用, 但运行态报告 disabled")
+            except Exception as exc:
+                ctx.white_map_error = str(exc) or type(exc).__name__
     ctx.classes = _load_json(classes_path or env.get("IS_VISION_CLASSES")
                              or env.get("IS_CLASSES_JSON") or CLASSES_PATH)
     return ctx
@@ -537,10 +619,26 @@ def _g_color_imaging(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], st
     hsv.update(color.get("hsv") or {})
     saved = (color.get("imaging_fp") or (color.get("hsv") or {}).get("imaging_fp")
              or (ctx.classes or {}).get("imaging_fp") or hsv.get("imaging_fp"))
-    now = imaging_fp(ctx.vcfg_camera)
+    domain, domain_error = None, ""
+    spatial = _spatial_requested(color)
+    if spatial:
+        try:
+            if ctx.white_map_error:
+                raise ValueError(ctx.white_map_error)
+            domain = color_domain_from_white_map_status(ctx.white_map_status)
+            if domain is None:
+                raise ValueError("空间地图已请求启用, 但运行态报告 disabled")
+        except ValueError as exc:
+            domain_error = str(exc)
+    now = None if domain_error else imaging_fp(ctx.vcfg_camera, domain)
     det = {"source": src, "imaging_fp_saved": saved, "imaging_fp_now": now,
            "hsv_keys": sorted(hsv.keys()), "camera": {k: (ctx.vcfg_camera or {}).get(k)
                                                       for k in ("exposure_us", "gain_db", "wb_kelvin")}}
+    if spatial:
+        det["color_domain"] = domain
+        if domain_error:
+            det["white_map_error"] = domain_error
+            return False, "白基准空间地图未就绪: " + domain_error + "; 不回退旧成像指纹", det
     if src != "hsv":
         return True, f"颜色来源 source={src} (不是 hsv), 成像一致性不适用", det
     if not hsv:

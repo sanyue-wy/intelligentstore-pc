@@ -58,7 +58,7 @@ input[type=checkbox] { width: 16px; height: 16px; vertical-align: middle; }
 .btn:disabled { opacity: .35; cursor: not-allowed; }
 .btn.primary { background: var(--primary); }
 .btn.danger { background: var(--danger); }
-.btn.warn { background: var(--warn); }
+.btn.warn { background: var(--warn); color: #fff; }
 .btn.ghost { background: transparent; border: 1px solid var(--line); }
 .btn.sm { padding: 4px 9px; font-size: 12px; }
 

@@ -8,6 +8,10 @@ cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
 
 ## 常用操作
 
+### 白基准空间地图（颜色调试）
+
+默认 `./is.sh web` 即可使用，不需要连接机械臂。先锁定曝光/增益/白平衡并清空托盘，在视觉页“相机”内设置空间地图，确认空盘后建立并保存；启用后重新采颜色、生成分类阈值，再比较各位置识别结果。保存参数不等于建图；光源或成像/几何变化后重新核对并重建。地图仅用于 YOLO 后的颜色投票，默认关闭。详细参数、失效原因和回退流程见根目录 [调参文档.md](../调参文档.md) 第6.2节。
+
 ### 1. 更换模型的六步流程
 
 1. **导入**：在 `/settings` 上传受信任的训练 `.pt`。已有外部编译产物时，可直接上传 ZIP，根目录放 `model.bin`、`model.onnx`、`meta.json` 和可选 `report.json`。`meta.json` 必须包含有序 `names` 与 `[H,W]` 格式的 `imgsz`，导入需要 ONNX 校验依赖。
@@ -62,13 +66,13 @@ python3 -m pip install --user rdkx5-yolo-mapper
 
 ```bash
 ./convert.sh --setup-remote 用户名@笔记本IP
-./convert.sh --setup-remote 用户名@笔记本IP --wsl-distro Ubuntu-22.04
+./convert.sh --setup-remote 用户名@笔记本IP --wsl-distro Ubuntu-24.04
 ./convert.sh --setup-remote 用户名@笔记本IP --install-remote
 ./convert.sh --setup-remote 用户名@笔记本IP --remote-type linux
 ./convert.sh --setup-remote 用户名@笔记本IP --remote-init "source ~/miniconda3/bin/activate rdk"
 ```
 
-`wsl_distro` 必须与笔记本 `wsl -l -v` 的发行版名完全一致。
+`wsl_distro` 必须与笔记本 `wsl -l -v` 的发行版名完全一致。Ubuntu 22.04 / Python 3.10 是历史示例，不是唯一支持要求；当前编译机配置为 Ubuntu-24.04，且已用于本项目编译。关键是该发行版中的 Python 环境能找到 `hb_mapper`。如果更换发行版，请在设置页重新选择实际名称并测试连接。
 
 ### 4. 校准图不足（退出码 3）
 

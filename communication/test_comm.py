@@ -176,7 +176,7 @@ class TestClientWithMock(unittest.TestCase):
         self.assertEqual(st.state, SysState.IDLE)
 
     @contextmanager
-    def auto_pick_write_guard(self, target):
+    def auto_pick_write_guard(self, target, *, permit=False):
         yield True, ""
 
     def test_automated_sorting_workflow(self):

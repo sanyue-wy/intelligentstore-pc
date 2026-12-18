@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
 import queue
 import threading
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -41,6 +43,7 @@ from .config import (
     VisionConfig, competition_lock_path, load_vision_config, race_mode,
 )
 from .detector import WorkpieceDetector
+from .white_reference import DEFAULT_SETTINGS, WhiteReferenceMap, validate_settings
 from .interfaces import (
     VisionBackend, VisionCapabilities, VisionServiceBase, register_vision_backend,
 )
@@ -80,6 +83,20 @@ class VisionService(VisionServiceBase):
         self._worker: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._detect_lock = threading.Lock()
+        self._preview_hold = threading.Event()
+        self._white_map_lock = threading.RLock()
+        self._white_map = None
+        self._white_binding = None
+        self._white_error = ""
+        self._white_controls = {"requested": {}, "applied": {}}
+        self.detector._spatial_color_corrector = self._spatial_color_correct
+        try:
+            path = self._white_path()
+            if os.path.isfile(path):
+                self._white_map = WhiteReferenceMap.load(path)
+        except Exception as exc:
+            self._white_error = str(exc)
+            logger.warning("空间白参考加载失败 (保持单位增益): %s", exc)
 
         self._latest_annotated: Optional[np.ndarray] = None
         self._latest_targets: List[VisionTarget] = []
@@ -99,6 +116,312 @@ class VisionService(VisionServiceBase):
         self._rec_thread: Optional[threading.Thread] = None
         self._rec_n = 0
 
+    # ======================================================== 白托盘空间颜色参考
+    def _white_settings(self):
+        return validate_settings(dict(self.cfg.color.get("wb_spatial", {})))
+
+    def _white_path(self, settings=None):
+        settings = settings or self._white_settings()
+        path = settings["path"]
+        if not os.path.isabs(path):
+            source = self.cfg.source
+            if not source or source == "(默认值)":
+                from .config import DEFAULT_CONFIG_PATH
+                source = DEFAULT_CONFIG_PATH
+            path = os.path.join(os.path.dirname(os.path.abspath(source)), path)
+        return os.path.abspath(path)
+
+    def _white_camera_opened(self, cam, cfg):
+        # 配置值不是硬件成功证明；驱动不支持/拒绝的控制必须对调试台可见。
+        result = apply_controls(cam, cfg)
+        self._white_controls = {"requested": {k: cfg.get(k) for k in
+                                ("exposure_us", "gain_db", "wb_kelvin")},
+                                "applied": result}
+
+    def white_map_camera_controls_applied(self, values, results):
+        """Record actual camera-write outcomes; never treat requested values as success."""
+        if not isinstance(values, dict) or not isinstance(results, dict):
+            raise ValueError("camera control values/results must be objects")
+        with self._white_map_lock:
+            requested = dict(self._white_controls.get("requested", {}))
+            applied = dict(self._white_controls.get("applied", {}))
+            for key in ("exposure_us", "gain_db", "wb_kelvin"):
+                if key in values:
+                    requested[key] = values[key]
+                    applied[key] = results.get(key) is True
+            self._white_controls = {"requested": requested, "applied": applied}
+            if values:
+                self._white_control_revision = getattr(self, "_white_control_revision", 0) + 1
+
+    # Public alias retained for callers that report controls after applying them.
+    record_camera_controls = white_map_camera_controls_applied
+
+    @staticmethod
+    def _white_json(value):
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, dict):
+            return {str(k): VisionService._white_json(v) for k, v in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [VisionService._white_json(v) for v in value]
+        return value
+
+    def _white_snapshot(self, image_shape):
+        """同一原图底面quad与成像/镜头/映射签名；绝不拿壁顶tracker四角代替。"""
+        grabber = self._grabber
+        if grabber is None or not grabber.connected or grabber.camera is None:
+            raise RuntimeError("camera_unavailable")
+        controls = self._white_controls
+        for key in ("exposure_us", "gain_db", "wb_kelvin"):
+            value = self._cam_cfg.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+                raise RuntimeError("camera_controls_unlocked: " + key)
+            if controls.get("requested", {}).get(key) != value or controls.get("applied", {}).get(key) is not True:
+                raise RuntimeError("camera_control_not_applied: " + key)
+        cal = self.calibrator
+        with cal._lock:
+            if not cal.is_calibrated or not cal.tray_mode or cal.tray_H is None:
+                raise RuntimeError("tray_calibration_required")
+            if cal.check_frame_size(int(image_shape[1]), int(image_shape[0])):
+                raise RuntimeError("calibration_image_size_mismatch")
+            w, h = float(cal.tray_cfg["width_mm"]), float(cal.tray_cfg["height_mm"])
+            if not np.isfinite(w) or not np.isfinite(h) or min(w, h) <= 0:
+                raise RuntimeError("tray_size_invalid")
+            corners = cal.tray_to_pixel([[0, 0], [w, 0], [w, h], [0, h]])
+            if corners.shape != (4, 2) or not np.isfinite(corners).all():
+                raise RuntimeError("tray_floor_projection_invalid")
+            geometry = {"tray_size_mm": [w, h], "tray_config": cal.tray_cfg,
+                        "camera_matrix": cal.camera_matrix, "dist_coeffs": cal.dist_coeffs,
+                        "image_size": cal.image_size, "tray_H": cal.tray_H,
+                        "tray_pose": cal.tray_pose, "mapping": "tray_floor_raw_pixels_v1"}
+            geometry = self._white_json(geometry)
+        camera = grabber.camera
+        identity = {"backend": type(camera).__module__ + "." + type(camera).__name__}
+        for key in ("serial", "device", "device_id"):
+            value = getattr(camera, key, None)
+            if isinstance(value, (str, int, float)):
+                identity[key] = value
+        context = {"camera": dict(self._cam_cfg), "camera_identity": identity,
+                   "controls": controls, "geometry": geometry}
+        return corners, self._white_json(context)
+
+    def _white_source_token(self):
+        grabber = self._grabber
+        return (grabber, grabber.camera, int(grabber.observation_generation),
+                getattr(self, "_white_control_revision", 0))
+
+    def _white_backend_reason(self):
+        detector = self.detector
+        if not callable(getattr(detector, "_spatial_enabled", None)) or not callable(getattr(detector, "_vote_color", None)):
+            return "spatial_backend_unsupported: requires YOLO color voting"
+        ready = getattr(detector, "_engine_ready", None)
+        if not callable(ready) or not ready():
+            return "spatial_backend_unavailable: YOLO engine is not ready; HSV segmentation is uncorrected"
+        if getattr(detector, "color_source", "hsv") != "hsv":
+            return "spatial_color_source_unsupported: select hsv color voting"
+        return ""
+
+    def _white_state(self, image_shape=None):
+        settings = self._white_settings()
+        result = {"ok": True, "settings": settings, "path": self._white_path(settings),
+                  "active": False, "map": self._white_map.summary() if self._white_map else None,
+                  "camera_controls": self._white_json(self._white_controls),
+                  "last_error": self._white_error}
+        if not settings["enabled"]:
+            result["reason"] = "disabled"
+        elif self._white_backend_reason():
+            result["reason"] = self._white_backend_reason()
+        elif self._white_map is None:
+            result["reason"] = "map_missing"
+        else:
+            try:
+                if image_shape is None:
+                    raw = self.get_latest_raw_frame()
+                    if raw is None:
+                        raise RuntimeError("camera_frame_unavailable")
+                    image_shape = raw.shape
+                corners, context = self._white_snapshot(image_shape)
+                if not self._white_map.compatible(image_shape, corners, context, settings):
+                    raise RuntimeError("map_incompatible: camera/geometry/sampling changed; rebuild or reload")
+                binding = self._white_source_token()
+                if self._white_binding is None:
+                    # 启动加载的地图首次验证后绑定本进程采集代际；代际不进持久化摄影签名。
+                    self._white_binding = binding
+                elif self._white_binding != binding:
+                    raise RuntimeError("map_source_generation_changed: reload or rebuild")
+                result.update(active=True, reason="ready")
+            except (ValueError, RuntimeError, TypeError) as exc:
+                result["reason"] = str(exc)
+        return result
+
+    def white_map_status(self):
+        with self._white_map_lock:
+            return self._white_state()
+
+    def _persist_white_settings(self, settings):
+        source = self.cfg.source
+        if not source or source == "(默认值)":
+            from .config import DEFAULT_CONFIG_PATH
+            source = DEFAULT_CONFIG_PATH
+        source = os.path.abspath(source)
+        # 只合并这个字段；不可用cfg.as_dict覆盖磁盘里其他模块/未识别字段。
+        with open(source, "r", encoding="utf-8") as stream:
+            data = json.load(stream)
+        if not isinstance(data, dict) or not isinstance(data.get("color", {}), dict):
+            raise ValueError("配置根节点/color必须是对象")
+        data.setdefault("color", {})["wb_spatial"] = settings
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(source),
+                                             prefix=".white-config-", suffix=".json", delete=False) as stream:
+                tmp = stream.name
+                json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, source)
+            tmp = None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    def white_map_config(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("配置必须是对象")
+        payload = dict(payload)
+        save = payload.pop("save", False)
+        if not isinstance(save, bool):
+            raise ValueError("save必须是布尔值")
+        if "settings" in payload:
+            if len(payload) != 1 or not isinstance(payload["settings"], dict):
+                raise ValueError("settings必须是对象，不能混用顶层设置")
+            payload = dict(payload["settings"])
+        allowed = set(DEFAULT_SETTINGS) - {"path"}
+        if set(payload) - allowed:
+            raise ValueError("不支持的空间设置: " + ", ".join(sorted(set(payload) - allowed)))
+        with self._detect_lock, self._white_map_lock:
+            settings = validate_settings(dict(self._white_settings(), **payload))
+            # 持久化失败不改运行态，更不能误报saved。
+            if save:
+                try:
+                    self._persist_white_settings(settings)
+                except OSError as exc:
+                    raise RuntimeError("white_map_config_save_failed: " + str(exc)) from exc
+            self.cfg.color["wb_spatial"] = settings
+            if hasattr(self.detector, "cfg"):
+                self.detector.cfg.color["wb_spatial"] = settings
+            return dict(self._white_state(), saved=save)
+
+    def white_map_load(self):
+        with self._detect_lock, self._white_map_lock:
+            try:
+                settings = self._white_settings()
+                candidate = WhiteReferenceMap.load(self._white_path(settings))
+                raw = self.get_latest_raw_frame()
+                if raw is None:
+                    raise RuntimeError("camera_frame_unavailable")
+                corners, context = self._white_snapshot(raw.shape)
+                if not candidate.compatible(raw.shape, corners, context, settings):
+                    raise RuntimeError("map_incompatible: camera/geometry/sampling changed")
+                self._white_map = candidate
+                self._white_binding = self._white_source_token()
+                self._white_error = ""
+                return dict(self._white_state(raw.shape), loaded=True)
+            except Exception as exc:
+                self._white_error = str(exc)
+                raise RuntimeError("white_map_load_failed: " + str(exc)) from exc
+
+    def white_map_build(self, payload):
+        if not isinstance(payload, dict) or payload.get("empty_confirmed") is not True:
+            raise ValueError("必须先清空托盘并显式确认empty_confirmed=true")
+        if set(payload) - {"empty_confirmed", "timeout_s"}:
+            raise ValueError("不支持的建图参数")
+        timeout = payload.get("timeout_s")
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                    or not np.isfinite(timeout) or not 1 <= timeout <= 120):
+            raise ValueError("timeout_s必须是1..120秒的有限数值")
+        if not self._detect_lock.acquire(blocking=False):
+            raise RuntimeError("vision_busy: scan/build in progress")
+        try:
+            with self._white_map_lock:
+                settings = self._white_settings()
+                backend_reason = self._white_backend_reason()
+                if backend_reason:
+                    raise RuntimeError(backend_reason)
+                raw = self.get_latest_raw_frame()
+                if raw is None:
+                    raise RuntimeError("camera_frame_unavailable")
+                corners, context = self._white_snapshot(raw.shape)
+                grabber = self._grabber
+                source_token = self._white_source_token()
+                # 帧数多于普通scan，按帧率留足预算；不用scan，不发目标/抓取凭据。
+                fps = self._cam_cfg.get("fps", 30)
+                fps = float(fps) if isinstance(fps, (int, float)) and np.isfinite(fps) and fps > 0 else 30.0
+                timeout = float(timeout) if timeout is not None else max(10.0, settings["frames"] * 3.0 / fps + 3.0)
+                _, baseline_seq, _ = grabber.latest()
+                capture_started = time.monotonic()
+                observations = grabber.fresh_observations(settings["frames"], timeout, 0)
+                if len(observations) != settings["frames"]:
+                    raise RuntimeError("white_map_capture_timeout: insufficient fresh frames")
+                frames, previous = [], baseline_seq
+                for frame, seq, stamp, generation in observations:
+                    if seq <= previous or not np.isfinite(stamp) or stamp < capture_started:
+                        raise RuntimeError("white_map_capture_not_fresh")
+                    if generation != source_token[2] or frame.shape != raw.shape:
+                        raise RuntimeError("white_map_capture_camera_changed")
+                    previous = seq
+                    frames.append(frame)
+                candidate = WhiteReferenceMap.build(frames, corners, settings, context)
+                # 保持同一几何/相机快照直到原子保存+激活；失败仍保留旧map。
+                with self.calibrator.tray_authorization_lock, self.calibrator._lock:
+                    current_corners, current_context = self._white_snapshot(raw.shape)
+                    if self._white_source_token() != source_token or not candidate.compatible(raw.shape, current_corners,
+                                                                               current_context, settings):
+                        raise RuntimeError("white_map_capture_configuration_changed")
+                    os.makedirs(os.path.dirname(self._white_path(settings)), exist_ok=True)
+                    candidate.save(self._white_path(settings))
+                    self._white_map = candidate
+                    self._white_binding = source_token
+                    self._white_error = ""
+                return dict(self._white_state(raw.shape), built=True, saved=True)
+        except Exception as exc:
+            self._white_error = str(exc)
+            if isinstance(exc, ValueError):
+                raise
+            raise RuntimeError("white_map_build_failed: " + str(exc)) from exc
+        finally:
+            self._detect_lock.release()
+
+    def _spatial_color_correct(self, frame, origin=(0, 0), image_shape=None):
+        with self._white_map_lock:
+            state = self._white_state(image_shape if image_shape is not None else frame.shape)
+            metadata = {"mode": "spatial" if state["active"] else "identity",
+                        "map_id": state["map"].get("id") if state["active"] else None,
+                        "reason": state["reason"], "active": state["active"]}
+            if not state["active"]:
+                return frame.copy(), metadata
+            settings = state["settings"]
+            corrected = self._white_map.apply(frame, origin=origin, strength=settings["strength"],
+                                              gain_min=settings["gain_min"], gain_max=settings["gain_max"])
+            return corrected, metadata
+
+    def color_correct_frame(self, frame):
+        """颜色采样与YOLO投票唯一校正域；原图/模型输入/精定位保持原始像素。"""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("需要BGR图像")
+        if self._white_settings()["enabled"]:
+            return self._spatial_color_correct(frame, image_shape=frame.shape)
+        detector = self.detector
+        corrected = detector._apply_wb(frame) if hasattr(detector, "_apply_wb") else frame
+        enabled = bool(getattr(detector, "wb_enabled", False))
+        return corrected.copy(), {"mode": "global" if enabled else "identity", "map_id": None,
+                                   "reason": "legacy_global" if enabled else "disabled"}
+
     # ================================================================== A2/A3 装配
     def _make_detector(self, detector_factory=None):
         """构造识别器。
@@ -109,15 +432,14 @@ class VisionService(VisionServiceBase):
         """
         factory = detector_factory or WorkpieceDetector
         meta = os.environ.get("IS_VISION_CLASSES") or None
-        if not meta:
-            return factory(self.calibrator)
-        try:
-            det = factory(self.calibrator, meta_path=meta)
-            logger.warning("视觉类别表被 IS_VISION_CLASSES 覆盖: %s", meta)
-            return det
-        except TypeError:
+        params = inspect.signature(factory).parameters
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs = {"config": self.cfg} if "config" in params or accepts_kwargs else {}
+        if meta and ("meta_path" in params or accepts_kwargs):
+            kwargs["meta_path"] = meta
+        elif meta:
             logger.warning("该识别器工厂不接受 meta_path, IS_VISION_CLASSES 仅用于门禁判据: %s", meta)
-            return factory(self.calibrator)
+        return factory(self.calibrator, **kwargs)
 
     def _tray_test_unavailable(self):
         cal = self.calibrator
@@ -188,7 +510,9 @@ class VisionService(VisionServiceBase):
         elif cfg.get("type") == "uvc" and device_id not in (0, "0", None):
             cfg["device"] = device_id
         self._revoke_pick("tray_camera_changed")
-        self._cam_cfg = cfg
+        with self._white_map_lock:
+            self._cam_cfg = cfg
+            self._white_controls = {"requested": {}, "applied": {}}
         if was:
             self.start()
 
@@ -198,7 +522,9 @@ class VisionService(VisionServiceBase):
         if was:
             self.stop()
         self._revoke_pick("tray_camera_changed")
-        self._cam_cfg.update(overrides)
+        with self._white_map_lock:
+            self._cam_cfg.update(overrides)
+            self._white_controls = {"requested": {}, "applied": {}}
         if was:
             self.start()
 
@@ -209,7 +535,7 @@ class VisionService(VisionServiceBase):
         cfg = dict(self._cam_cfg)
         self._grabber = FrameGrabber(lambda: create_camera(cfg), stale_s=float(cfg.get("stale_s", 2.0)))
         self._grabber.observation_lock = self.calibrator.tray_authorization_lock
-        self._grabber.on_open = lambda cam: apply_controls(cam, cfg)
+        self._grabber.on_open = lambda cam: self._white_camera_opened(cam, cfg)
         self._stop.clear()
         self._running = True
         got = self._grabber.start(wait_first_s=5.0)
@@ -280,7 +606,7 @@ class VisionService(VisionServiceBase):
             cal.invalidate_tray_authorization(reason)
             return self._pick_epoch
 
-    def _check_pick(self, target):
+    def _check_pick(self, target, require_deadline=True):
         if getattr(target, "auto_pick_allowed", False) is not True:
             return False, getattr(target, "auto_pick_reason", "") or "vision_target_pending"
         cal = self.calibrator
@@ -301,19 +627,38 @@ class VisionService(VisionServiceBase):
                 not grabber.observation_time or now - grabber.observation_time >= grabber.stale_s):
             return False, cal.tray_status.get("authorization_reason") or "tray_observation_lost"
         deadline = proof.get("deadline")
-        if not isinstance(deadline, (int, float)) or not now < deadline or now - current[0] >= self.PICK_PROOF_MAX_AGE_S:
+        if not isinstance(deadline, (int, float)):
             return False, "tray_authorization_expired"
+        if require_deadline:
+            # 非 PERMIT 指令 (MOVE/储物盘转位等) 下发前检查扫描授权与实时观察是否过期。
+            # PERMIT 紧跟同一任务的已下发 MOVE: 此时机械臂已遮挡相机, 不再要求现场重验托盘
+            # 或原始 deadline, 但上面的 revision/epoch/相机代际校验仍生效。
+            if now - current[0] >= self.PICK_PROOF_MAX_AGE_S:
+                return False, "tray_authorization_expired"
+            if not now < deadline:
+                return False, "tray_authorization_expired"
         return True, ""
+
+    def begin_preview_hold(self) -> None:
+        """自动抓取期间暂停预览识别的托盘复核: 机械臂会遮挡相机, 避免误判位移并吊销授权。"""
+        self._preview_hold.set()
+
+    def end_preview_hold(self) -> None:
+        self._preview_hold.clear()
 
     def validate_auto_pick(self, target) -> Tuple[bool, str]:
         with self.calibrator.tray_authorization_lock:
             return self._check_pick(target)
 
     @contextmanager
-    def auto_pick_write_guard(self, target):
-        """Hold across the transport write only. ACK/settle/stop use their own paths."""
+    def auto_pick_write_guard(self, target, *, permit=False):
+        """Hold across the transport write only. ACK/settle/stop use their own paths.
+
+        PERMIT follows an already-dispatched MOVE for the same task: it still requires a
+        live, unrevoked tray observation, but not the original target-scan deadline.
+        """
         with self.calibrator.tray_authorization_lock:
-            yield self._check_pick(target)
+            yield self._check_pick(target, require_deadline=not permit)
 
     def _stamp_pick(self, targets, evidence, reason):
         cal = self.calibrator
@@ -329,7 +674,12 @@ class VisionService(VisionServiceBase):
                     target.auto_pick_allowed = False
                     continue
                 if target.auto_pick_allowed is True:
-                    target.diagnostics["tray_authorization"] = dict(evidence)
+                    now = time.monotonic()
+                    proof = dict(evidence)
+                    # 取图+识别耗时不占用授权时限: 以目标生成时刻为起点重新计时。
+                    proof["deadline"] = now + self.PICK_PROOF_MAX_AGE_S
+                    target.diagnostics["tray_authorization"] = proof
+                    self._last_tray_packet = (now, proof["camera_generation"])
                     ok, failure = self._check_pick(target)
                     if not ok:
                         target.auto_pick_allowed = False
@@ -747,7 +1097,8 @@ class VisionService(VisionServiceBase):
                         self.self_check()
                     except Exception:
                         logger.exception("自检异常")
-                if self.continuous_detect and self._detect_lock.acquire(blocking=False):
+                if (self.continuous_detect and not self._preview_hold.is_set()
+                        and self._detect_lock.acquire(blocking=False)):
                     try:
                         evidence, reason = self._update_tray([frame], force=False, packets=[r], grabber=g)
                         det = self.detector
@@ -840,10 +1191,10 @@ class VisionService(VisionServiceBase):
                     self._last_tray_packet = (packets[-1][2], generation)
                 if reason:
                     return None, reason
-                # The oldest retained frame defines the expiry of a fused target.
+                # deadline 在 _stamp_pick 按目标生成时刻重设; 这里给一个基于当前时刻的默认值。
                 return {"issuer": self._pick_issuer, "epoch": epoch, "revision": revision,
                         "camera_generation": generation,
-                        "deadline": packets[0][2] + self.PICK_PROOF_MAX_AGE_S}, ""
+                        "deadline": time.monotonic() + self.PICK_PROOF_MAX_AGE_S}, ""
         except Exception:
             self._revoke_pick("tray_observation_error")
             logger.exception("托盘定位异常")
@@ -934,9 +1285,9 @@ class VisionService(VisionServiceBase):
 # 后端注册
 # ==============================================================================
 
-def _yolo_detector(calibrator=None):
+def _yolo_detector(calibrator, config=None, meta_path=None):
     from .yolo_detector import YoloWorkpieceDetector
-    return YoloWorkpieceDetector(calibrator)
+    return YoloWorkpieceDetector(calibrator, config=config, meta_path=meta_path)
 
 
 def _yolo_service(bus=None, **kw):

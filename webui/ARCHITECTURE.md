@@ -74,7 +74,7 @@ do_GET / do_POST
 
 ### 4.3 通讯页轮询
 
-页面每 700 ms 调 `/api/comm/state`。`CommDebug.snapshot()` 读取 `client.latest_status`，组装状态字段，并返回最近 80 条日志。`on_raw_tx_callbacks` / `on_raw_rx_callbacks` 把原始帧转十六进制写入日志，日志上限 400 条。
+页面每 700 ms 调 `/api/comm/state`。`CommDebug.snapshot()` 读取 `client.latest_status`，组装状态字段，并返回日志上限 400 条。`on_raw_tx_callbacks` / `on_raw_rx_callbacks` 把原始帧转十六进制写入日志，日志上限 400 条。
 
 ### 4.4 流程单步与完整流程
 

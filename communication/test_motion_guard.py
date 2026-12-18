@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from communication.client import AutoPickAuthorization, IntelligentSortingClient
-from communication.protocol import CmdFlags, unpack_cmd
+from communication.protocol import (
+    CmdFlags, GripCmd, HostCmd, StorageCmd, TrayCmd, ZCmd, pack_cmd, unpack_cmd,
+)
 
 
 class FakeSerial:
@@ -42,7 +44,7 @@ class MotionGuardTest(unittest.TestCase):
         self.allowed = True
 
     @contextmanager
-    def auto_pick_write_guard(self, target):
+    def auto_pick_write_guard(self, target, *, permit=False):
         yield self.allowed, 'expired'
 
     def test_four_closed_edges_and_sub_encoding_step_outside(self):
@@ -89,3 +91,40 @@ class MotionGuardTest(unittest.TestCase):
         self.assertFalse(self.client.send_permit(1, wait_ack=False, manual=True))
         self.assertTrue(self.client.send_permit(1, wait_ack=False, auto_pick=auth))
         self.assertEqual([frame.flags for frame in self.fake.frames], [CmdFlags.MOTION, CmdFlags.PERMIT])
+
+    def test_missing_limits_only_block_coordinate_motion(self):
+        self.path.write_text(json.dumps({"robot_limits_mm": None}), encoding="utf8")
+        self.assertTrue(self.client.send_grip_close(wait_ack=False))
+        self.assertTrue(self.client.send_z_down(wait_ack=False))
+        self.assertTrue(self.client.send_tray_shake(wait_ack=False))
+        self.assertTrue(self.client.send_storage_step(True, wait_ack=False))
+        self.assertTrue(self.client.send_storage_slot(2, wait_ack=False))
+        frames = self.fake.frames
+        self.assertEqual(len(frames), 5)
+        self.assertEqual([f.flags for f in frames],
+                         [CmdFlags.GRIP, CmdFlags.Z_MOTION, CmdFlags.AUX,
+                          CmdFlags.AUX, CmdFlags.AUX])
+        self.assertEqual(frames[0].grip_cmd, GripCmd.CLOSE)
+        self.assertEqual(frames[1].z_cmd, ZCmd.DOWN)
+        self.assertEqual(frames[2].tray_cmd, TrayCmd.SHAKE)
+        self.assertEqual(frames[3].storage_cmd, StorageCmd.STEP_CCW)
+        self.assertEqual(frames[4].storage_cmd, StorageCmd.GOTO_SLOT)
+        self.assertEqual(frames[4].storage_param, 2)
+
+        self.assertFalse(self.client.send_move(1, 5, 10, wait_ack=False))
+        self.assertEqual(self.client.last_send_error, "机械臂限位缺失或无效")
+        self.assertFalse(self.client.send_permit(1, wait_ack=False, manual=True))
+        self.assertEqual(self.client.last_send_error, "机械臂限位缺失或无效")
+        self.assertEqual(len(self.fake.frames), 5)
+
+    def test_missing_limits_still_guard_auto_pick_and_bad_commands(self):
+        self.path.write_text(json.dumps({"robot_limits_mm": None}), encoding="utf8")
+        auth = AutoPickAuthorization(self, SimpleNamespace(x_mm=5, y_mm=10))
+        self.assertFalse(self.client.send_move(1, 5, 10, wait_ack=False, auto_pick=auth))
+        self.assertFalse(self.client.send_storage_slot(1, wait_ack=False, auto_pick=auth))
+        self.assertEqual(self.fake.frames, [])
+        bad = HostCmd(flags=CmdFlags.AUX, seq=1, storage_cmd=StorageCmd.GOTO_SLOT,
+                      storage_param=6)
+        self.assertFalse(self.client.send_raw_frame(pack_cmd(bad)))
+        self.assertEqual(self.client.last_send_error, "无效托盘或储物格指令")
+        self.assertEqual(self.fake.frames, [])

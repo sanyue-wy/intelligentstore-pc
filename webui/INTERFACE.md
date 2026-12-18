@@ -202,9 +202,9 @@ POST：
 | `/api/comm/connect` | `{"port": str, "baudrate": int}` | `ok, state`；`port` 空走自动发现，`baudrate` 默认 115200 |
 | `/api/comm/mock` | `{}` | `ok, state` |
 | `/api/comm/disconnect` | `{}` | `ok, state` |
-| `/api/comm/send` | `{"cmd","tid","x","y","ccw","slot","timeout_ms"}` | `ok, cmd`；失败 `ok:false, error`，MOVE 越界另带 `limit` |
+| `/api/comm/send` | `{"cmd","tid","x","y","ccw","slot","timeout_ms"}` | `ok, cmd`；失败 `ok:false, error`（本地门禁拒绝时含具体原因），MOVE 越界另带 `limit` |
 
-`cmd` 允许值：`clear, estop, cancel, permit, grip_open, grip_close, z_up, z_down, tray_shake, tray_home, storage_step, storage_slot, poll, move`。`storage_step` 用 `ccw`（默认 `true`）；`storage_slot` 用 `slot`；`move` 用 `tid, x, y, timeout_ms`（默认 10000），发送前用 `vision.limits` 同一检查函数拦截越界。
+`cmd` 允许值：`clear, estop, cancel, permit, grip_open, grip_close, z_up, z_down, tray_shake, tray_home, storage_step, storage_slot, poll, move`。`storage_step` 用 `ccw`（默认 `true`）；`storage_slot` 用 `slot`；`move` 用 `tid, x, y, timeout_ms`（默认 10000），发送前用 `vision.limits` 同一检查函数拦截越界。本地门禁拒绝时 `error` 返回具体原因；真正发出后未收到 ACK 时返回 `无响应`。
 
 ### 2.6 完整调试（`/run`）
 
@@ -379,3 +379,10 @@ POST：
 - `webui/comm_debug.py` 文档串称「替代 `debug/communication_debug/app.py`」，该目录在当前仓库已不存在。
 - `webui/settings.py` 的 `COMPETITION_LOCK` 是硬编码常量 `/tmp/is_competition.lock`，不读 `IS_COMPETITION_LOCK`；视觉侧其它模块支持该环境变量。调试台启动检查同样硬编码此路径。
 - `--force` 只绕过启动时的比赛锁检查，不绕过设置页写操作的 `409`。
+
+
+## 白基准空间地图接口（2026-12-17）
+
+新增 `GET /api/wb/map`、`POST /api/wb/map/config`、`POST /api/wb/map/build`、`POST /api/wb/map/load`，由视觉页“相机”面板调用，共享 `VisionService` 实现。写操作沿用本调试台认证和请求校验，不接收地图路径；建图要求显式 `empty_confirmed=true`，不触发 Scan/流程计划或机械臂动作。参数应用/保存与地图采集/持久化分离，失败保留旧图，地图是否生效以状态 `active/reason` 为准。
+
+颜色采样必须与实际空间校正域一致，并记录地图身份；地图、强度或成像域改变后，不混用旧样本生成阈值。地图缺失/失配时不得把原图标为已校正。完整服务、失效和持久化语义见 [vision/INTERFACE.md](../vision/INTERFACE.md) 的“白基准空间地图”节；现场参数和操作见 [调参文档.md](../调参文档.md) 第6.2节。
