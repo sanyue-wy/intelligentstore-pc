@@ -294,6 +294,67 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertTrue(self.cal.tray_status["ok"])
         self.assertFalse(self.cal.tray_status["verified"])
 
+    def test_observation_reliable_tolerates_partial_side_occlusion(self):
+        from vision import tray as traymod
+        q = np.float32([[100, 100], [540, 100], [540, 360], [100, 360]])
+        sides = []
+        for i in range(4):
+            a, b = q[i], q[(i + 1) % 4]
+            t = np.linspace(0.15, 0.85, 60)[:, None]
+            sides.append(a + (b - a) * t)
+        self.assertTrue(traymod.observation_reliable(traymod.TrayResult(True, q, sides=sides)))
+        a, b = q[1], q[2]
+        t = np.linspace(0.40, 0.85, 40)[:, None]
+        sides[1] = a + (b - a) * t
+        self.assertTrue(traymod.observation_reliable(traymod.TrayResult(True, q, sides=sides)))
+        t = np.linspace(0.05, 0.30, 20)[:, None]
+        sides[1] = a + (b - a) * t
+        self.assertFalse(traymod.observation_reliable(traymod.TrayResult(True, q, sides=sides)))
+
+    def test_verify_px_reference_controls_fixed_tray_verification(self):
+        from vision import tray as traymod
+        _, svc = self.make([self.box(80, 80)], mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        res = traymod.detect_tray(frame, self.cal.tray_cfg, self.cal._undistort, check_aspect=False)
+        self.assertTrue(res.ok)
+        self.cal.configure_tray({"verify_px": res.corners.tolist()})
+        evidence, reason = svc._update_tray([frame], packets=self.packets(svc, [frame]),
+                                            grabber=svc._grabber)
+        self.assertIsNotNone(evidence, reason)
+        moved = (res.corners + np.float32([20, 0])).tolist()
+        self.cal.configure_tray({"verify_px": moved})
+        evidence, reason = svc._update_tray([frame], packets=self.packets(svc, [frame]),
+                                            grabber=svc._grabber)
+        self.assertIsNone(evidence)
+        self.assertEqual(reason, "tray_position_mismatch")
+
+    def test_fixed_geometry_update_clears_stale_verify_px(self):
+        from vision import tray as traymod
+        _, svc = self.make([self.box(80, 80)], mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        res = traymod.detect_tray(frame, self.cal.tray_cfg, self.cal._undistort, check_aspect=False)
+        self.assertTrue(res.ok)
+        self.cal.configure_tray({"verify_px": res.corners.tolist()})
+        self.assertTrue(self.cal.tray_cfg["verify_px"])
+        shifted = (res.corners + 1).tolist()
+        self.cal.configure_tray({"fixed_px": {"corners": shifted, "image_size": [640, 480]}})
+        self.assertEqual(self.cal.tray_cfg["verify_px"], [])
+
+    def test_inconsistent_camera_parameters_warn_and_fail_pose_gate(self):
+        from vision import gates
+        det, _ = self.make(mode="conservative")
+        corners = np.float32([self.pixel(x, y, 0) for x, y in [(0, 160), (160, 160), (160, 0), (0, 0)]])
+        self.cal.cam_height_mm = 160.0
+        self.cal.configure_tray({"fixed_px": {"corners": corners.tolist(), "image_size": [640, 480]},
+                                 "focal_px": 300.0, "origin_mm": [0.0, 0.0]})
+        pose = self.cal.tray_status["perspective"]
+        self.assertTrue(pose["ok"])
+        self.assertIn("focal_px", pose["warn"])
+        self.assertIn("镜头高", pose["warn"])
+        ok, text, _ = gates._g_pose(SimpleNamespace(pose=pose), {})
+        self.assertFalse(ok)
+        self.assertIn("相机参数不一致", text)
+
     def test_queued_proof_expires_and_cannot_survive_camera_generation_change(self):
         _, svc = self.make([self.box(80, 80)], mode="conservative")
         frame = self.fixed_tray_frame(svc)

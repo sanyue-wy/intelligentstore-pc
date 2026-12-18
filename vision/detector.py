@@ -141,7 +141,7 @@ class WorkpieceDetector(WorkpieceDetectorBase):
     """
 
     def __init__(self, calibrator: Optional[CoordinateCalibrator] = None,
-                 scale: Optional[float] = None):
+                 scale: Optional[float] = None, config=None):
         """
         calibrator : 像素 <-> 机械臂坐标标定器
         scale      : 降采样系数 (0.0, 1.0]。None = 读环境变量 IS_VISION_SCALE,
@@ -149,6 +149,11 @@ class WorkpieceDetector(WorkpieceDetectorBase):
                      显式传参优先于环境变量, 便于单元测试固定行为。
         """
         self.calibrator = calibrator or CoordinateCalibrator()
+        self.cfg = config
+        det_cfg = getattr(config, "detect", {}) or {}
+        self.parallax_factor = float(det_cfg.get("parallax_factor", 0.6))
+        thin = det_cfg.get("parallax_factor_thin")
+        self.parallax_factor_thin = None if thin in (None, "") else float(thin)
         self.min_area = 250.0   # 最小轮廓面积像素阈值
         self.max_area = 15000.0 # 最大轮廓面积像素阈值
 
@@ -225,6 +230,14 @@ class WorkpieceDetector(WorkpieceDetectorBase):
             upper2=u2,
         )
 
+    def projection_height_mm(self, color_name: str) -> float:
+        cal = self.calibrator
+        if hasattr(cal, "projection_height_mm"):
+            return cal.projection_height_mm(color_name, {"height_mm": 0.0},
+                                           factor=self.parallax_factor,
+                                           factor_thin=self.parallax_factor_thin)
+        return 0.0
+
     def detect(self, bgr_frame: np.ndarray) -> List[VisionTarget]:
         """
         在输入的 BGR 图像中检测所有符合条件的工件，并输出物理坐标列表。
@@ -274,7 +287,9 @@ class WorkpieceDetector(WorkpieceDetectorBase):
             t.v_pixel = round(v, 1)
             # x_mm / y_mm 必须用还原后的原图像素重新标定,
             # 否则会按比例偏移 (这是降采样最容易引入的 bug)
-            t.x_mm, t.y_mm = self.calibrator.pixel_to_robot(u, v)
+            height_mm = self.projection_height_mm(t.color)
+            t.x_mm, t.y_mm = self.calibrator.pixel_to_robot(u, v, height_mm)
+            t.diagnostics["proj_h_mm"] = round(float(height_mm), 3)
 
         return targets
 
@@ -318,7 +333,8 @@ class WorkpieceDetector(WorkpieceDetectorBase):
                 v = float(m["m01"] / m["m00"])
 
                 # 通过标定映射为机械臂物理坐标 (x_mm, y_mm)
-                x_mm, y_mm = self.calibrator.pixel_to_robot(u, v)
+                height_mm = self.projection_height_mm(color_name)
+                x_mm, y_mm = self.calibrator.pixel_to_robot(u, v, height_mm)
 
                 # 置信度估算
                 confidence = min(0.99, round(0.75 + (area / self.max_area) * 0.2, 2))
@@ -333,6 +349,7 @@ class WorkpieceDetector(WorkpieceDetectorBase):
                     x_mm=x_mm,
                     y_mm=y_mm
                 )
+                target.diagnostics["proj_h_mm"] = round(float(height_mm), 3)
                 targets.append(target)
                 target_idx += 1
 

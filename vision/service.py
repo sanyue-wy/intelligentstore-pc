@@ -666,8 +666,6 @@ class VisionService(VisionServiceBase):
             if ts.get("warn"):
                 rep["problems"].append(ts["warn"])
             persp = ts.get("perspective") or {}
-            if persp.get("warn"):
-                rep["problems"].append(persp["warn"])
             if persp.get("msg") and persp.get("method") != "pose":
                 rep["problems"].append(
                     f"透视位姿没启用, 已退回"

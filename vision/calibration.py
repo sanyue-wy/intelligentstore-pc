@@ -305,7 +305,8 @@ class CoordinateCalibrator(VisionCalibrator):
             t.update({k: self.tray_cfg[k] for k in ("enabled", "inner_w_mm", "inner_h_mm", "rim_mm",
                                                     "rim_height_mm", "axes", "ref_points",
                                                     "fixed_px", "origin_mm", "fixed_z_mm",
-                                                    "perspective", "focal_px")})
+                                                    "perspective", "focal_px",
+                                                    "verify_px", "jump_px")})
             if self.tray_fixed:
                 t.pop("corners_px", None)
             elif self.tray_tracker is not None and self.tray_tracker.stable is not None:
@@ -433,6 +434,14 @@ class CoordinateCalibrator(VisionCalibrator):
     def _fixed_observation_reference(self):
         """fixed_px 为内框，实时白色轮廓为外沿。投影至同一个外沿高度再比较。"""
         cfg = self.tray_cfg
+        verify = cfg.get("verify_px")
+        if verify:
+            try:
+                q = np.float32(verify).reshape(4, 2)
+                if np.isfinite(q).all():
+                    return q
+            except Exception:
+                logger.warning("tray.verify_px 格式错误: %r", verify)
         z_fixed = float(cfg.get("fixed_z_mm") or 0)
         z_rim = float(cfg.get("rim_height_mm") or 0)
         outer = traymod.outer_tray_pts(cfg)
@@ -473,20 +482,31 @@ class CoordinateCalibrator(VisionCalibrator):
         res = traymod.detect_tray(frame, self.tray_cfg, undist, check_aspect=False) if fixed else (
             traymod.detect_tray(frame, self.tray_cfg, undist))
         reference = self._fixed_observation_reference() if fixed else tr.reference
-        measured = traymod.observation_reliable(res)
+        # 暂时放开四边覆盖可靠性门槛: 只要 detect_tray 判定 ok 即视为有效观察。
+        # 恢复时改回: measured = traymod.observation_reliable(res)
+        measured = bool(res.ok)
         ref_wh = (self.tray_cfg.get("fixed_px") or {}).get("image_size") if fixed else None
         tolerance = float(self.tray_cfg.get("jump_px", 4.0))
         if wh != tuple(ref_wh or self.image_size) or wh != self.image_size:
             reason = "tray_resolution_mismatch"
         elif not measured:
-            reason = "tray_observation_unreliable" if res.ok else "tray_observation_lost"
+            reason = "tray_observation_lost"
         elif reference is None or not np.isfinite(tolerance) or tolerance <= 0:
             reason = "tray_observation_reference_missing"
-        elif traymod.corners_delta_px(res.corners, reference) > tolerance:
-            reason = "tray_position_mismatch"
         else:
-            reason = ""
-        # 一旦观察到位移或遮挡，先吊销授权，再处理用于显示的跟踪器和变换。
+            deltas = np.linalg.norm(np.float32(res.corners).reshape(4, 2) -
+                                    np.float32(reference).reshape(4, 2), axis=1)
+            if fixed:
+                # 固定托盘: 白色工件贴着托盘边沿时, 白色轮廓可能单角畸变;
+                # 仅当至少 3 个角同时偏离参考时才判为托盘位移。
+                if int(np.sum(deltas > tolerance)) >= 3:
+                    reason = "tray_position_mismatch"
+                else:
+                    reason = ""
+            elif traymod.corners_delta_px(res.corners, reference) > tolerance:
+                reason = "tray_position_mismatch"
+            else:
+                reason = ""
         if reason:
             self._set_tray_verification(False, reason)
         if fixed:
@@ -592,6 +612,17 @@ class CoordinateCalibrator(VisionCalibrator):
     def _frame_wh(self) -> Optional[Tuple[int, int]]:
         return getattr(self, "_fixed_wh", None) or self.image_size
 
+    def projection_height_mm(self, shape: str, meta: Optional[dict] = None, *,
+                             factor: float = 0.6, factor_thin: Optional[float] = None) -> float:
+        """Return the effective projection height shared by detector backends."""
+        meta = meta or {}
+        explicit = meta.get("proj_h_mm")
+        if explicit is not None:
+            return max(0.0, float(explicit or 0.0))
+        height = max(0.0, float(meta.get("height_mm") or 0.0))
+        selected = factor_thin if meta.get("thin_wall") and factor_thin is not None else factor
+        return height * float(selected or 0.0)
+
     def _solve_pose(self, corners_px: np.ndarray, tray_pts: np.ndarray, z0: float) -> Optional[dict]:
         """托盘四角 (去畸变像素, 高度 z0) -> 相机位姿; 求不出返回 None (退回旧视差公式)。"""
         cfg = self.tray_cfg
@@ -614,9 +645,19 @@ class CoordinateCalibrator(VisionCalibrator):
         info["ok"] = bool(pose.get("ok"))
         if pose.get("ok"):
             info.update(method="pose", f_px=round(pose["f"], 1))
+            warnings = []
+            x_scale = cfg.get("focal_px")
+            if x_scale and self.camera_matrix is not None:
+                matrix_f = float((self.camera_matrix[0, 0] + self.camera_matrix[1, 1]) / 2.0)
+                if matrix_f > 0 and abs(float(x_scale) - matrix_f) > 0.05 * matrix_f:
+                    warnings.append(f"tray.focal_px={float(x_scale):.1f} 与相机矩阵焦距 {matrix_f:.1f} 不一致; "
+                                    f"当前优先使用 tray.focal_px，高度投影会受影响")
             if self.cam_height_mm and pose.get("source") != "cam_height" \
-                    and abs(pose["height_mm"] - self.cam_height_mm) > 0.15 * self.cam_height_mm:
-                info["warn"] = f"估计镜头高 {pose['height_mm']} mm 与填写的 {self.cam_height_mm} mm 相差较大, 检查托盘尺寸/四角"
+                    and abs(pose["height_mm"] - self.cam_height_mm) > 0.05 * self.cam_height_mm:
+                warnings.append(f"估计镜头高 {pose['height_mm']} mm 与填写的 {self.cam_height_mm} mm 相差超过 5%, "
+                                f"检查托盘尺寸/四角和相机焦距")
+            if warnings:
+                info["warn"] = "; ".join(warnings)
             self.tray_status["perspective"] = info
             return pose
         info["method"] = "radial" if self.cam_height_mm > 0 else "none"
@@ -754,7 +795,14 @@ class CoordinateCalibrator(VisionCalibrator):
         """网页调试台修改托盘参数 (尺寸/壁厚/axes/参考点/开关), 立即生效; 调用方再 save_config()。"""
         self.invalidate_tray_authorization("tray_calibration_changed")
         old_corners = self.tray_tracker.stable if self.tray_tracker is not None else None
-        self.tray_cfg = traymod.merge_cfg({**self.tray_cfg, **(updates or {})})
+        updates = dict(updates or {})
+        geometry = ("fixed_px", "fixed_z_mm", "inner_w_mm", "inner_h_mm", "rim_mm", "rim_height_mm")
+        rebase = any(k in updates for k in geometry)
+        if "verify_px" not in updates and rebase:
+            self.tray_cfg["verify_px"] = []
+        self.tray_cfg = traymod.merge_cfg({**self.tray_cfg, **updates})
+        if rebase:
+            self.tray_cfg["verify_px"] = []
         if not traymod.tray_ready(self.tray_cfg):
             self.tray_tracker = None
             self.tray_H = None

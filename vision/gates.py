@@ -596,6 +596,8 @@ def _g_pose(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], str, Dict[s
                        f"已退回平面单应, 相机斜看时高度视差会有偏差"), det
     if method != "pose":
         return None, (f"透视位姿未启用 (method={method}): {pose.get('msg') or ''}"), det
+    if pose.get("warn"):
+        return False, (f"相机参数不一致: {pose['warn']}; 位姿虽已解出，但高度投影会带入系统误差"), det
     return True, (f"位姿求解正常: method=pose source={pose.get('source')} tilt={pose.get('tilt_deg')}° "
                   f"height={pose.get('height_mm')}mm f={pose.get('f_px')}px"), det
 

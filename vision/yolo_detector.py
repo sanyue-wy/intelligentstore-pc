@@ -801,16 +801,19 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         #       - 否则 height_mm × 视差系数 (0.6 是经验值, 约等于"上表面的高度带", [现场待验证]);
         #       - 薄壁件 (thin_wall) 若配了 parallax_factor_thin 就用它 (薄壁件几何中心在空腔里,
         #         填洞后质心≈实体件, 所以两个系数通常差别不大, 别指望它救回大偏差)。
+        cal = self.calibrator
         proj_h_raw = meta.get("proj_h_mm", None)
         factor = None
         if proj_h_raw is None:
             factor = getattr(self, "parallax_factor_thin", None)
             if not thin or factor is None:
                 factor = getattr(self, "parallax_factor", 0.6)
-            proj_h = height * float(factor)
+            if hasattr(cal, "projection_height_mm"):
+                proj_h = cal.projection_height_mm(d.name, meta, factor=float(factor), factor_thin=None)
+            else:
+                proj_h = height * float(factor)
         else:
             proj_h = float(proj_h_raw or 0)
-        cal = self.calibrator
         # 未标定画面尺寸 (principal_px 缺省) 时按当前帧中心兜底, 只影响视差项。
         if cal.cam_height_mm > 0 and cal.principal_px is None and cal.camera_matrix is None:
             cal.principal_px = (w_img / 2.0, h_img / 2.0)

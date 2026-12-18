@@ -587,17 +587,35 @@ def cmd_web(args):
                 c.send_clear()
             except Exception:
                 pass
+            status_rx_before = getattr(c, "last_rx_time", None)
             if not c.send_move(tid, x, y, timeout_ms=10000):
                 return {"ok": False, "error": "运动指令无 ACK"}
             t0 = time.time()
             st = None
+            confirmed = None
             while time.time() - t0 < 9.0:
                 st = c.latest_status
-                if st is not None and (st.is_permit_required or st.is_estop):
+                rx_now = getattr(c, "last_rx_time", None)
+                fresh = status_rx_before is None or (
+                    rx_now is not None and rx_now > status_rx_before
+                )
+                if fresh and st is not None and st.is_estop:
+                    break
+                if (
+                    fresh
+                    and st is not None
+                    and st.task_id == tid
+                    and st.is_permit_required
+                ):
+                    confirmed = st
                     break
                 time.sleep(0.05)
-            reached = st is not None and st.is_permit_required
-            pos = (round(st.cur_x_mm, 1), round(st.cur_y_mm, 1)) if st is not None else (None, None)
+            reached = confirmed is not None
+            pos = (
+                (round(confirmed.cur_x_mm, 1), round(confirmed.cur_y_mm, 1))
+                if confirmed is not None
+                else (None, None)
+            )
             time.sleep(0.8)                      # 停 0.8s 便于肉眼看夹爪是否正对货物
             c.send_cancel(tid)                   # 不发 PERMIT: 不下潜不夹取, 直接取消
             if not reached:

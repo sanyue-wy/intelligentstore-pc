@@ -110,6 +110,7 @@ def build_full_pass(root):
             "record": {"enabled": False}}
     classes = base_classes(heights=[20, 24, 28, 32], imaging_fp=fp)
     calib = base_calib(camera_matrix=CAM_MATRIX, dist_coeffs=DIST,
+                       cam_height_mm=128.5,
                        robot_limits_mm=dict(ROBOT_LIMITS),
                        tray_margin_mm=None, tray_margin_action="warn",
                        gates={}, gate_thresholds={})
@@ -554,8 +555,17 @@ class GateLevelMatrixTest(_EnvGuard):
         joined = " | ".join(rep["problems"])
         self.assertTrue(rep["problems"], "自检不能一条问题都没有")
         self.assertNotEqual(joined.strip(), "无")
-        for key in ("参考点", "颜色", "类别高度", "成像", "内参", "限位"):
-            self.assertIn(key, joined, "现场那 6 项里缺: %s" % key)
+        items = {it["id"]: it for it in rep["gates"]["items"]}
+        for key, gate_id in (("参考点", "ref_points"), ("颜色", "color_imaging"),
+                             ("类别高度", "class_height"), ("成像", "imaging_locked"),
+                             ("内参", "intrinsics")):
+            if items[gate_id]["level"] in ("warn", "fail"):
+                self.assertIn(key, joined, "现场自检项缺失: %s" % key)
+        # 限位已配置且有效时门禁项为 ok, 自检不再把它列为问题; 未配置才必须在 problems 里提示。
+        if svc.calibrator.robot_limits_mm is None:
+            self.assertIn("限位", joined)
+        else:
+            self.assertTrue(any(it["id"] == "robot_limits" for it in rep["gates"]["items"]))
         self.assertIn("gates", rep)
         self.assertEqual(len(rep["gates"]["items"]), 11)
         self.assertTrue(rep["gates"]["fails"] or rep["gates"]["warns"])
