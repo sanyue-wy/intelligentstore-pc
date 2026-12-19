@@ -66,6 +66,7 @@
       "thin_wall": false,
       "shape_display_cn": "半球",
       "id": 6,
+      "proj_h_mm": 4.0,
       "name": "hemisphere"
     },
     {
@@ -74,6 +75,7 @@
       "thin_wall": false,
       "shape_display_cn": "圆锥",
       "id": 7,
+      "proj_h_mm": 4.0,
       "name": "cone"
     }
   ],
@@ -83,32 +85,32 @@
     "white_v_min": 80,
     "hue_bins": [
       [
-        "red",
-        0,
-        11
-      ],
-      [
         "yellow",
-        12,
-        68
+        0,
+        64
       ],
       [
         "blue",
-        69,
-        146
+        65,
+        147
       ],
       [
         "red",
-        147,
+        148,
+        176
+      ],
+      [
+        "yellow",
+        177,
         179
       ]
     ],
-    "_标定": "本次 18 点; 更新: yellow; 沿用: blue, red",
-    "imaging_fp": "762387856ad5",
+    "_标定": "本次 12 点; 更新: yellow; 沿用: blue, red",
+    "imaging_fp": "a733d731aac7",
     "_centers": {
-      "red": 0,
-      "blue": 113,
-      "yellow": 23
+      "red": 169,
+      "blue": 125,
+      "yellow": 4
     },
     "_updated": [
       "yellow"
@@ -116,7 +118,7 @@
     "correction_domain": {
       "domain": "global",
       "map_id": null,
-      "domain_key": "{\"camera\": {\"device\": 0, \"exposure_us\": 1400, \"fourcc\": \"MJPG\", \"fps\": 30, \"gain_db\": 12, \"height\": 480, \"loop\": true, \"path\": \"\", \"serial\": \"\", \"stale_s\": 2.0, \"swap_rb\": false, \"type\": \"uvc\", \"wb_kelvin\": 4000, \"width\": 640}, \"global\": {\"wb_brightness_min\": 150, \"wb_enabled\": true, \"wb_gain_max\": 1.4, \"wb_gain_min\": 0.7, \"wb_min_pixels\": 200, \"wb_saturation_max\": 70}, \"map_id\": null, \"mode\": \"global\", \"settings\": {\"cols\": 8, \"enabled\": false, \"frames\": 25, \"gain_max\": 1.15, \"gain_min\": 0.85, \"max_temporal_cv\": 0.04, \"min_fraction\": 0.2, \"min_frame_fraction\": 0.8, \"min_pixels\": 40, \"min_valid_fraction\": 0.75, \"rows\": 8, \"s_max\": 70, \"strength\": 0.5, \"v_max\": 245, \"v_min\": 150}, \"signature\": null}",
+      "domain_key": "{\"camera\": {\"device\": 0, \"exposure_us\": 7800, \"fourcc\": \"MJPG\", \"fps\": 30, \"gain_db\": 12, \"height\": 480, \"loop\": true, \"path\": \"\", \"preview_wb\": {\"blue_gain\": 0.9, \"green_gain\": 1.33, \"red_gain\": 0.9}, \"serial\": \"\", \"stale_s\": 2.0, \"swap_rb\": false, \"type\": \"uvc\", \"wb_kelvin\": 5000, \"width\": 640}, \"global\": {\"wb_brightness_min\": 150, \"wb_enabled\": true, \"wb_gain_max\": 1.4, \"wb_gain_min\": 0.7, \"wb_min_pixels\": 200, \"wb_saturation_max\": 70}, \"map_id\": null, \"mode\": \"global\", \"settings\": {\"cols\": 8, \"enabled\": false, \"frames\": 25, \"gain_max\": 1.15, \"gain_min\": 0.85, \"max_temporal_cv\": 0.04, \"min_fraction\": 0.2, \"min_frame_fraction\": 0.8, \"min_pixels\": 40, \"min_valid_fraction\": 0.75, \"rows\": 8, \"s_max\": 70, \"strength\": 0.5, \"v_max\": 245, \"v_min\": 150}, \"signature\": null}",
       "color_domain": null
     }
   }

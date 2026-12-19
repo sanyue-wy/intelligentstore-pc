@@ -1566,6 +1566,17 @@ class TestTrayWhiteBalance(unittest.TestCase):
         det2._update_tray_wb(f, [self.BOX])
         self.assertEqual(det2.wb_info()["reason"], "disabled")
         self.assertIsNone(det2.wb_info()["gain"])
+    def test_clipped_reference_is_not_used(self):
+        det = self._det(color={"tray_white_balance": True})
+        f = self._frame()
+        f[:] = (255, 195, 255)
+        det._update_tray_wb(f, [])
+        self.assertEqual(det.wb_info()["reason"], "too_few_pixels")
+        self.assertIsNone(det.wb_info()["gain"])
+        f[:, :320] = self.WHITE
+        det._update_tray_wb(f, [])
+        self.assertEqual(det.wb_info()["reason"], "ok")
+        self.assertEqual(det.wb_info()["means"], [220.0, 205.0, 190.0])
 
     def test_vote_flips_only_when_enabled(self):
         det = self._det(color={"tray_white_balance": True})
@@ -1607,7 +1618,7 @@ class TestTrayWhiteBalance(unittest.TestCase):
                                "wb_saturation_max": 255, "wb_brightness_min": 100},
                         hsv=dict(self.HSV, white_s_max=250, white_v_min=100))
         f = np.zeros((480, 640, 3), np.uint8)
-        f[:, :] = (20, 200, 255)                             # 极端偏色: B 很暗 -> 增益要撞上限
+        f[:, :] = (20, 200, 240)                             # 极端偏色: B 很暗 -> 增益要撞上限
         f[self.BOX[1]:self.BOX[3], self.BOX[0]:self.BOX[2]] = self.OBJ
         det._update_tray_wb(f, [self.BOX])
         gain = det.wb_info()["gain"]

@@ -1017,7 +1017,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         sel = ((region > 0)
                & (hsv[:, :, 1] <= self.wb_saturation_max)
-               & (hsv[:, :, 2] >= self.wb_brightness_min))
+               & (hsv[:, :, 2] >= self.wb_brightness_min) & (hsv[:, :, 2] <= 245))  # Reject clipped highlights.
         n = int(np.count_nonzero(sel))
         means = ([float(frame[:, :, i][sel].mean()) for i in range(3)] if n else None)
         if n < self.wb_min_pixels or means is None:

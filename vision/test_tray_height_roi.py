@@ -217,6 +217,18 @@ class TestHeightAwareROI(unittest.TestCase):
         camera.observation_time = time.monotonic()
         return [(f, i, camera.observation_time, camera.observation_generation) for i, f in enumerate(frames, 1)]
 
+    def test_mask_refreshes_after_fixed_geometry_change(self):
+        det, svc = self.make(mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        svc._update_tray([frame], packets=self.packets(svc, [frame]), grabber=svc._grabber)
+        old = det._infer_mask_poly.copy()
+        corners = np.float32(self.cal.tray_cfg["fixed_px"]["corners"]) + [12, 0]
+        self.cal.configure_tray({"fixed_px": {"corners": corners.tolist(), "image_size": [640, 480]}, "mask_height_mm": 10.0})
+        expected = self.cal.infer_mask_poly_px(det.max_class_height_mm())
+        self.assertFalse(np.array_equal(old, np.asarray(expected)))
+        svc._update_tray([frame], packets=self.packets(svc, [frame]), grabber=svc._grabber)
+        np.testing.assert_allclose(det._infer_mask_poly, expected, atol=0.11)
+
     def test_conservative_scan_keeps_candidates_but_only_publishes_interior(self):
         from MessegeCenter.topics import TOPIC_VISION_TARGET
         from UI.planner import SorterPlanner
@@ -310,6 +322,22 @@ class TestHeightAwareROI(unittest.TestCase):
         t = np.linspace(0.05, 0.30, 20)[:, None]
         sides[1] = a + (b - a) * t
         self.assertFalse(traymod.observation_reliable(traymod.TrayResult(True, q, sides=sides)))
+
+    def test_fixed_white_region_ignores_attached_bright_background(self):
+        from vision import tray as traymod
+        _, svc = self.make([self.box(80, 80)], mode="conservative")
+        frame = self.fixed_tray_frame(svc)
+        corners = np.float32(self.cal.tray_cfg["fixed_px"]["corners"])
+        tl, bl = corners[0], corners[3]
+        a = tl + (bl - tl) * 0.45
+        b = tl + (bl - tl) * 0.98 + np.float32([110, 0])
+        c = bl + np.float32([-70, -8])
+        poly = np.int32(np.round([a, b, c, bl, tl + np.float32([-3, 2])]))
+        cv2.fillConvexPoly(frame, poly, (240, 240, 240))
+        res = traymod.detect_tray(frame, self.cal.tray_cfg, self.cal._undistort, check_aspect=False)
+        self.assertTrue(res.ok)
+        self.assertTrue(traymod.observation_reliable(res), res.corners.tolist())
+        np.testing.assert_allclose(res.corners, corners, atol=3.0)
 
     def test_verify_px_reference_controls_fixed_tray_verification(self):
         from vision import tray as traymod

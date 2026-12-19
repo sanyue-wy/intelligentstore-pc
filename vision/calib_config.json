@@ -3,20 +3,20 @@
     "fixed_px": {
       "corners": [
         [
-          175.60000610351562,
-          146.8000030517578
+          181.8013857698261,
+          67.66727792459943
         ],
         [
-          480.0,
-          133.0
+          500.0096115384409,
+          70.02825988034435
         ],
         [
-          602.0999755859375,
-          433.3999938964844
+          496.63949719654653,
+          389.4648926208512
         ],
         [
-          70.19999694824219,
-          441.29998779296875
+          178.25692139224188,
+          384.2890158826091
         ]
       ],
       "image_size": [
@@ -25,93 +25,45 @@
       ]
     },
     "enabled": true,
-    "locator": "hsv_black_line",
+    "locator": "white_region",
     "inner_w_mm": 160.0,
     "inner_h_mm": 160.0,
-    "rim_mm": 0.0,
+    "rim_mm": 4.25,
     "rim_height_mm": 5.0,
-    "fixed_z_mm": 5.0,
-    "verify_px": [
-      [
-        201.95,
-        109.0
-      ],
-      [
-        487.4,
-        116.65
-      ],
-      [
-        643.05,
-        453.25
-      ],
-      [
-        72.6,
-        471.05
-      ]
-    ],
+    "fixed_z_mm": 0.0,
+    "verify_px": [],
     "jump_px": 12.0,
     "axes": [
-      "tray_y",
-      "-tray_x"
+      "tray_x",
+      "tray_y"
     ],
     "ref_points": [
       {
         "tray_mm": [
-          160,
-          0
+          0.0,
+          0.0
         ],
         "robot_mm": [
-          9,
-          37
-        ],
-        "src": "manual"
-      },
-      {
-        "tray_mm": [
-          160,
-          160
-        ],
-        "robot_mm": [
-          169,
-          37
-        ],
-        "src": "manual"
-      },
-      {
-        "tray_mm": [
-          0,
-          160
-        ],
-        "robot_mm": [
-          169,
-          197
-        ],
-        "src": "manual"
-      },
-      {
-        "tray_mm": [
-          0,
-          0
-        ],
-        "robot_mm": [
-          9,
-          197
+          20.0,
+          45.0
         ],
         "src": "manual"
       }
     ],
     "origin_mm": [
-      0.0,
-      190.0
+      20.0,
+      45.0
     ],
     "focal_px": 444.0,
-    "perspective": "auto"
+    "perspective": "auto",
+    "white_s_max": 150,
+    "white_v_min": 125
   },
   "image_size": [
     640,
     480
   ],
-  "cam_height_mm": 132.0,
+  "cam_height_mm": 217.0,
   "robot_limits_mm": {
     "x_min": 0.0,
     "x_max": 170.0,
@@ -122,7 +74,7 @@
   "tray_margin_action": "warn",
   "gates": {},
   "gate_thresholds": {},
-  "intrinsics_source": "one-shot k1=43.34122 k2=-133.40229 views=7",
+  "intrinsics_source": "grid225_211541 planar k1 only; K unchanged",
   "camera_matrix": [
     [
       576.0,
@@ -141,7 +93,7 @@
     ]
   ],
   "dist_coeffs": [
-    -0.1437183185592379,
+    -0.05332328210021173,
     0.0,
     0.0,
     0.0,

@@ -254,6 +254,72 @@ def _intersect(p1, d1, p2, d2) -> Optional[np.ndarray]:
     return p1 + s[0] * d1
 
 
+def _fixed_outer_guide(cfg: Dict, frame_wh: Tuple[int, int],
+                       undistort: Optional[Callable[[np.ndarray], np.ndarray]] = None
+                       ) -> Optional[np.ndarray]:
+    """固定托盘: 实时白色外沿的参考四角 (去畸变像素), 用于约束四边拟合。"""
+    fixed = fixed_corners_px(cfg, frame_wh)
+    if fixed is None:
+        return None
+    verify = cfg.get("verify_px")
+    if verify:
+        try:
+            q = np.float32(verify).reshape(4, 2)
+            if np.isfinite(q).all():
+                return q
+        except Exception:
+            logger.warning("tray.verify_px 格式错误: %r", verify)
+    try:
+        H = cv2.getPerspectiveTransform(inner_tray_pts(cfg), fixed.astype(np.float32))
+        outer = outer_tray_pts(cfg).reshape(-1, 1, 2).astype(np.float32)
+        guide = cv2.perspectiveTransform(outer, H).reshape(4, 2).astype(np.float32)
+    except Exception:
+        return None
+    if undistort is not None:
+        guide = undistort(guide)
+    return np.float32(guide).reshape(4, 2)
+
+
+def _quad_near_guide(pts: np.ndarray, guide: np.ndarray
+                     ) -> Optional[Tuple[np.ndarray, List[np.ndarray]]]:
+    """固定托盘: 只在参考外沿附近找四条真实边, 支撑不足返回 None 交回无约束拟合。"""
+    pts = np.asarray(pts, dtype=np.float32).reshape(-1, 2)
+    g = np.asarray(guide, dtype=np.float32).reshape(4, 2)
+    if len(pts) < 8 or not np.isfinite(g).all():
+        return None
+    lines = []
+    for i in range(4):
+        a = g[i].astype(np.float64)
+        b = g[(i + 1) % 4].astype(np.float64)
+        d = b - a
+        L = float(np.linalg.norm(d))
+        if L < 1.0:
+            return None
+        u = d / L
+        n = np.array([-u[1], u[0]])
+        rel = pts.astype(np.float64) - a
+        t = rel @ u / L
+        dist = np.abs(rel @ n)
+        tol = max(6.0, 0.05 * L)
+        keep = (t > 0.05) & (t < 0.95) & (dist < tol)
+        sp = pts[keep]
+        if len(sp) < 8 or float(t[keep].max() - t[keep].min()) < 0.30:
+            return None
+        vx, vy, x0, y0 = cv2.fitLine(
+            sp.reshape(-1, 1, 2).astype(np.float64), cv2.DIST_HUBER, 0, 0.01, 0.01
+        ).reshape(-1)
+        lines.append((np.array([x0, y0]), np.array([vx, vy])))
+    corners = []
+    for i in range(4):
+        c = _intersect(*lines[i - 1], *lines[i])
+        if c is None:
+            return None
+        corners.append(c)
+    q = np.float32(corners)
+    sides = [_side_points(pts, q[i], q[(i + 1) % 4]) for i in range(4)]
+    return q, sides
+
+
 def quad_from_points(pts: np.ndarray) -> Tuple[np.ndarray, List[np.ndarray]]:
     q = _rough_quad(pts)
     lines, sides = [], []
@@ -726,7 +792,9 @@ def detect_tray(frame: np.ndarray, cfg: Dict,
         return TrayResult(False, area_ratio=area, msg="整幅画面都是白色 (过曝或背景太亮, 托盘外围贴黑边)")
     if undistort is not None:
         pts = undistort(pts)
-    corners, sides = quad_from_points(pts)
+    guide = _fixed_outer_guide(cfg, (w, h), undistort)
+    fitted = _quad_near_guide(pts, guide) if guide is not None else None
+    corners, sides = fitted if fitted is not None else quad_from_points(pts)
     top, bot = np.linalg.norm(corners[1] - corners[0]), np.linalg.norm(corners[2] - corners[3])
     lef, rig = np.linalg.norm(corners[3] - corners[0]), np.linalg.norm(corners[2] - corners[1])
     meas = (top + bot) / max(1e-6, lef + rig)

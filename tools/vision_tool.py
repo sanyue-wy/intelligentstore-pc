@@ -320,6 +320,7 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label>
  <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
 <div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p><p class="dim">每行“发送”只应用该项、不保存；需要持久保存请用下方按钮。</p>
+ <p class="dim">曝光输入为请求值；实际曝光见结果 actual_exposure_us，驱动限制时使用回读值。</p>
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:88px" oninput="camSync('exp','number')"><button type="button" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv"></span></div>
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
@@ -783,8 +784,10 @@ def cmd_web(args):
     def camera_get():
         cfg = svc._cam_cfg
         cam = svc.camera
+        read_exposure = getattr(cam, "get_exposure_us", None)
+        actual_exposure = read_exposure() if callable(read_exposure) else None
         return {"type": cfg.get("type"), "exposure_us": cfg.get("exposure_us"), "gain_db": cfg.get("gain_db"),
-                "wb_kelvin": cfg.get("wb_kelvin"), "desc": cam.describe() if cam else "未打开"}
+                "actual_exposure_us": actual_exposure, "wb_kelvin": cfg.get("wb_kelvin"), "desc": cam.describe() if cam else "未打开"}
 
     def camera_set(body):
         from vision.cameras import apply_controls
@@ -793,6 +796,10 @@ def cmd_web(args):
         # Avoid rewriting identical values: UVC drivers may shift color on control writes.
         changed = {k: v for k, v in vals.items() if svc._cam_cfg.get(k) != v}
         res = apply_controls(cam, changed) if cam and changed else {}
+        read_exposure = getattr(cam, "get_exposure_us", None)
+        actual_exposure = read_exposure() if callable(read_exposure) else None
+        if "exposure_us" in changed and res.get("exposure_us") is False and actual_exposure is not None:
+            vals["exposure_us"] = actual_exposure
         svc._cam_cfg.update(vals)
         # Record only controls actually attempted; unchanged values were deliberately not written.
         record_controls = getattr(svc, "white_map_camera_controls_applied", None)
@@ -807,7 +814,7 @@ def cmd_web(args):
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             saved = p
-        return {"applied": res, "saved": saved, "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)"}
+        return {"actual_exposure_us": actual_exposure, "applied": res, "saved": saved, "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)"}
 
     def preview_wb_get():
         with preview_wb_lock:

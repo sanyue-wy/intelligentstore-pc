@@ -351,9 +351,20 @@ class PhysicalCamera(BaseCamera):
                 return bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 3))       # V4L2: 3 = 自动
             cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)                         # V4L2: 1 = 手动
             # V4L2 exposure_absolute 单位是 100us
-            return bool(cap.set(cv2.CAP_PROP_EXPOSURE, float(exposure_us) / 100.0))
+            requested = float(exposure_us) / 100.0
+            ok = cap.set(cv2.CAP_PROP_EXPOSURE, requested)
+            return bool(ok) and cap.get(cv2.CAP_PROP_AUTO_EXPOSURE) == 1 and abs(cap.get(cv2.CAP_PROP_EXPOSURE) - requested) <= 0.5
         except Exception:
             return False
+    def get_exposure_us(self):
+        cap = self._cap
+        if cap is None:
+            return None
+        try:
+            actual = float(cap.get(cv2.CAP_PROP_EXPOSURE))
+            return round(actual * 100) if actual > 0 else None
+        except Exception:
+            return None
 
     def set_gain(self, gain_db) -> bool:
         cap = self._cap

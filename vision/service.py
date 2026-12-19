@@ -1172,13 +1172,8 @@ class VisionService(VisionServiceBase):
             if changed and cal.tray_cfg.get("auto_roi", True) and not self.cfg.detect.get("roi") \
                     and hasattr(self.detector, "set_roi"):
                 self.detector.set_roi(cal.tray_roi_px())
-            # 推理掩膜与中心点 ROI 分开注入: 托盘位姿变化/首次锁定时刷新 (位姿失败则清空 -> 回退 ROI)
-            # stale: 标定被 set_intrinsics/configure_tray 重置后 tray_H/tray_pose 变 None,
-            #        此时 changed 恒为 False, 必须显式清掉旧多边形, 不能沿用旧内参几何。
-            has_mask = getattr(self.detector, "_infer_mask_poly", None) is not None
-            stale = has_mask and (cal.tray_H is None or cal.tray_pose is None)
-            if changed or stale or not has_mask:
-                self._refresh_infer_mask()
+            # Recompute even if H is unchanged: pose and mask parameters can change independently.
+            self._refresh_infer_mask()
             with cal.tray_authorization_lock:
                 if not packets or len(packets) != len(frames) or grabber is not self._grabber:
                     return None, reason or "tray_frame_provenance_missing"
