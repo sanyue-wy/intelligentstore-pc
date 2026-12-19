@@ -29,7 +29,8 @@ class FakeService:
                              s_max=70, v_min=150, v_max=245, min_pixels=40,
                              min_fraction=0.2, min_valid_fraction=0.75,
                              gain_min=0.85, gain_max=1.15, min_frame_fraction=0.6, max_temporal_cv=0.1)
-        self._cam_cfg = dict(exposure_us=5000, gain_db=1, wb_kelvin=5000)
+        self._cam_cfg = dict(exposure_us=5000, gain_db=1, wb_kelvin=5000,
+                              preview_wb={"red_gain": 1.0, "green_gain": 1.0, "blue_gain": 1.0})
         self.calibrator = SimpleNamespace(config_path="/tmp/fake-calibration.json")
         self.detector = SimpleNamespace()
         self.camera = FakeCamera()
@@ -174,6 +175,16 @@ class AdapterTests(unittest.TestCase):
             correction_frame(self.svc, None)
 
 
+class PreviewWhiteBalanceTests(unittest.TestCase):
+    def test_channel_gains_use_bgr_order_and_clip_without_mutating_source(self):
+        frame = np.array([[[20, 100, 200]]], dtype=np.uint8)
+        corrected = tool.apply_preview_white_balance(
+            frame, {"red_gain": 1.5, "green_gain": 1.0, "blue_gain": 0.5}
+        )
+        self.assertEqual(corrected[0, 0].tolist(), [10, 100, 255])
+        self.assertEqual(frame[0, 0].tolist(), [20, 100, 200])
+
+
 class HTTPTests(unittest.TestCase):
     """Run the actual inline-tool handler with injected service and loopback-only server."""
     def setUp(self):
@@ -239,6 +250,32 @@ class HTTPTests(unittest.TestCase):
             self.req("/api/camera", {"gain_db": 2})
             self.assertEqual(apply.call_count, 1)
             self.assertEqual(len(self.svc.control_results), 1)
+
+    def test_preview_white_balance_applies_validates_and_saves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config_path = os.path.join(folder, "vision_config.json")
+            with open(config_path, "w", encoding="utf-8") as stream:
+                json.dump({"camera": {"type": "uvc"}, "preserve_me": True}, stream)
+
+            code, initial = self.req("/api/preview-wb")
+            self.assertEqual(code, 200)
+            self.assertEqual(initial["red_gain"], 1.0)
+
+            gains = {"red_gain": 1.2, "green_gain": 0.95, "blue_gain": 1.1, "save": True}
+            with patch.dict(os.environ, {"IS_VISION_CONFIG": config_path}):
+                code, result = self.req("/api/preview-wb", gains)
+            self.assertEqual(code, 200)
+            self.assertEqual(result["red_gain"], 1.2)
+            self.assertTrue(result["saved"])
+            expected = {k: gains[k] for k in ("red_gain", "green_gain", "blue_gain")}
+            self.assertEqual(self.svc._cam_cfg["preview_wb"], expected)
+            with open(config_path, encoding="utf-8") as stream:
+                saved = json.load(stream)
+            self.assertEqual(saved["camera"]["preview_wb"], expected)
+            self.assertTrue(saved["preserve_me"])
+
+            code, _ = self.req("/api/preview-wb", {"red_gain": 2.1, "green_gain": 1.0, "blue_gain": 1.0})
+            self.assertEqual(code, 400)
 
     def test_auth_and_csrf_shared_guards(self):
         self.assertEqual(self.req("/api/wb/map", auth=False)[0], 401)

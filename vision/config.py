@@ -59,7 +59,9 @@ DEFAULTS: Dict[str, Any] = {
     "camera": {
         "type": "uvc", "device": 0, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG",
         "serial": "", "path": "", "loop": True,
-        "exposure_us": None, "gain_db": None, "wb_kelvin": None, "swap_rb": False,
+        "exposure_us": None, "gain_db": None, "wb_kelvin": None,
+        "preview_wb": {"red_gain": 1.0, "green_gain": 1.0, "blue_gain": 1.0},
+        "swap_rb": False,
         "stale_s": 2.0,
     },
     "model": {

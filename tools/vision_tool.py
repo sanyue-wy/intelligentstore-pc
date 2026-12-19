@@ -324,6 +324,14 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
  <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><pre id="camst"></pre>
+ <section style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="pwb_title">
+ <b id="pwb_title">镜像预览白平衡</b>
+ <p class="dim">只调整普通镜像预览，不改相机传感器、颜色识别或推理输入图。RGB 增益 1.00 为原图，拖动后实时生效。</p>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">红 R 增益</label><input type="range" id="pwb_r" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_r','range')"><input type="number" id="pwb_rn" min="0.50" max="2.00" step="0.01" required aria-label="预览红色增益" style="width:88px" oninput="previewWbSync('pwb_r','number')"><span id="pwb_rv"></span></div>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">绿 G 增益</label><input type="range" id="pwb_g" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_g','range')"><input type="number" id="pwb_gn" min="0.50" max="2.00" step="0.01" required aria-label="预览绿色增益" style="width:88px" oninput="previewWbSync('pwb_g','number')"><span id="pwb_gv"></span></div>
+ <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">蓝 B 增益</label><input type="range" id="pwb_b" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_b','range')"><input type="number" id="pwb_bn" min="0.50" max="2.00" step="0.01" required aria-label="预览蓝色增益" style="width:88px" oninput="previewWbSync('pwb_b','number')"><span id="pwb_bv"></span></div>
+ <button type="button" onclick="previewWbReset()">重置为 1.00</button><button type="button" onclick="previewWbSave()">保存预览白平衡</button><span id="pwb_status"></span>
+ </section>
  <section id="wbmap" style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="wm_title">
  <b id="wm_title">白基准空间地图</b>
  <p class="dim">将空白托盘底面划为网格，冻结当前光照下的局部增益。空间地图启用时优先于全局白基准；不匹配时不回退全局。请先锁定曝光、增益、相机白平衡并完成托盘标定。</p>
@@ -377,7 +385,7 @@ const $=id=>document.getElementById(id);
 async function J(u,o){let r=await fetch(u,o);return r.json()}
 function post(u,b){return J(u,{method:'POST',body:JSON.stringify(b||{})})}
 function tab(t){for(let k of ['st','cal','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
- if(t=='cam'){camget();wbget();wbmapget(false)}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
+ if(t=='cam'){camget();previewWbGet();wbget();wbmapget(false)}if(t=='scr')$('scrimg').src='/screen.png?'+Date.now();if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
  $('tr_loc').value=d.cfg.locator||'white_region';
@@ -447,6 +455,13 @@ async function camget(){let c=await J('/api/camera');for(let k of [['exp','expos
 async function camset(save){let d=await post('/api/camera',{exposure_us:+$('exp').value,gain_db:+$('gain').value,wb_kelvin:+$('wb').value,save});$('camst').innerText=JSON.stringify(d,null,1)}
 function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=n.value===''?'自动':n.value}
 async function camsetOne(key,id){let n=$(id+'n');if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);$('camst').innerText=JSON.stringify(d,null,1)}
+let previewWbTimer = null;
+let previewWbQueue = Promise.resolve();
+async function previewWbGet(){let d=await J('/api/preview-wb');for(let c of [['r','red_gain'],['g','green_gain'],['b','blue_gain']]){let id='pwb_'+c[0],value=Number(d[c[1]]).toFixed(2);$(id).value=value;$(id+'n').value=value;$(id+'v').innerText=value}}
+function previewWbSync(id,source){camSync(id,source);clearTimeout(previewWbTimer);if(['pwb_rn','pwb_gn','pwb_bn'].some(k=>!$(k).checkValidity()))return;previewWbTimer=setTimeout(()=>previewWbApply(false),120)}
+function previewWbApply(save){let fields=['pwb_rn','pwb_gn','pwb_bn'];if(fields.some(k=>!$(k).checkValidity())){fields.forEach(k=>$(k).reportValidity());return Promise.resolve()}let body={red_gain:Number($('pwb_rn').value),green_gain:Number($('pwb_gn').value),blue_gain:Number($('pwb_bn').value),save:Boolean(save)};previewWbQueue=previewWbQueue.catch(()=>{}).then(async()=>{let d=await post('/api/preview-wb',body);$('pwb_status').innerText=d.ok?(save?'已保存预览白平衡':'预览已应用'):'失败: '+(d.error||'请求失败')});return previewWbQueue}
+async function previewWbReset(){clearTimeout(previewWbTimer);for(let id of ['pwb_r','pwb_g','pwb_b']){$(id).value='1.00';$(id+'n').value='1.00';$(id+'v').innerText='1.00'}await previewWbApply(false)}
+async function previewWbSave(){clearTimeout(previewWbTimer);await previewWbApply(true)}
 async function collist(){let d=await J('/api/color/list');$('cols').innerText=d.samples.map(s=>`${s.color}: H${s.h} S${s.s} V${s.v}`).join('\n')||'(无采样)'}
 function colreport(d,preview){
  let hsv=d.hsv||{},bins=hsv.hue_bins||[],by={};
@@ -551,6 +566,23 @@ def _load_json(p, default):
             return json.load(f)
     except Exception:
         return default
+
+
+def apply_preview_white_balance(frame, settings):
+    """Apply display-only BGR channel gains to a camera preview frame."""
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
+        return frame
+    gains = np.asarray([
+        settings.get("blue_gain", 1.0),
+        settings.get("green_gain", 1.0),
+        settings.get("red_gain", 1.0),
+    ], dtype=np.float32)
+    if (not np.isfinite(gains).all() or np.any(gains < 0.5) or np.any(gains > 2.0)):
+        raise ValueError("预览白平衡增益必须在 0.5 到 2.0 之间")
+    if np.allclose(gains, 1.0, rtol=0.0, atol=1e-6):
+        return frame
+    corrected = frame.astype(np.float32) * gains.reshape(1, 1, 3)
+    return np.clip(corrected, 0.0, 255.0).astype(np.uint8)
 
 
 def cmd_web(args):
@@ -777,6 +809,49 @@ def cmd_web(args):
             saved = p
         return {"applied": res, "saved": saved, "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)"}
 
+    def preview_wb_get():
+        with preview_wb_lock:
+            return {"ok": True, **preview_wb}
+
+    def preview_wb_set(body):
+        keys = ("red_gain", "green_gain", "blue_gain")
+        allowed = set(keys) | {"save"}
+        if set(body) - allowed:
+            raise ValueError("包含未知预览白平衡参数")
+        if set(keys) - set(body):
+            raise ValueError("需要同时提供 red_gain、green_gain、blue_gain")
+        if "save" in body and type(body["save"]) is not bool:
+            raise ValueError("save 必须是布尔值")
+
+        updates = {}
+        for key in keys:
+            value = body[key]
+            if isinstance(value, bool):
+                raise ValueError(f"{key} 必须是 0.5 到 2.0 之间的数字")
+            try:
+                gain = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须是 0.5 到 2.0 之间的数字") from None
+            if not np.isfinite(gain) or not 0.5 <= gain <= 2.0:
+                raise ValueError(f"{key} 必须在 0.5 到 2.0 之间")
+            updates[key] = gain
+
+        with preview_wb_lock:
+            preview_wb.update(updates)
+            settings = dict(preview_wb)
+            svc._cam_cfg["preview_wb"] = settings
+
+        saved = ""
+        if body.get("save", False):
+            from vision.config import DEFAULT_CONFIG_PATH
+            path = os.environ.get("IS_VISION_CONFIG") or DEFAULT_CONFIG_PATH
+            data = _load_json(path, {})
+            data.setdefault("camera", {})["preview_wb"] = settings
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+            saved = path
+        return {"ok": True, **settings, "saved": saved}
+
     def _color_stats(new):
         """按颜色汇总本次采样: 点数 / 色相跨度 / S,V 范围 / 生成区间是否覆盖住采样点。"""
         from vision.color_calib import ACHROMATIC
@@ -942,6 +1017,19 @@ def cmd_web(args):
         return buf.getvalue()
 
     view = {"undist": False, "infer": False}
+    preview_wb_lock = threading.RLock()
+    raw_preview_wb = svc._cam_cfg.get("preview_wb")
+    if not isinstance(raw_preview_wb, dict):
+        raw_preview_wb = {}
+    preview_wb = {}
+    for key in ("red_gain", "green_gain", "blue_gain"):
+        try:
+            gain = float(raw_preview_wb.get(key, 1.0))
+        except (TypeError, ValueError):
+            gain = 1.0
+        if not np.isfinite(gain) or not 0.5 <= gain <= 2.0:
+            gain = 1.0
+        preview_wb[key] = gain
 
     def diagnostic_status():
         from vision.config import race_mode
@@ -1370,6 +1458,10 @@ def cmd_web(args):
                             if inf is not None:      # 只读预览: 直接编码, 不画叠加层/不去畸变
                                 img, use_infer = inf, True
                         if img is not None:
+                            if not use_infer:
+                                with preview_wb_lock:
+                                    gains = dict(preview_wb)
+                                img = apply_preview_white_balance(img, gains)
                             cal = svc.calibrator
                             if use_infer:
                                 pass
@@ -1437,6 +1529,8 @@ def cmd_web(args):
                 self._json({"points": calib_pts})
             elif u.path == "/api/camera":
                 self._json(camera_get())
+            elif u.path == "/api/preview-wb":
+                self._json(preview_wb_get())
             elif u.path == "/api/wb":
                 self._json(wb_get())
             elif u.path == "/api/wb/map":
@@ -1551,6 +1645,11 @@ def cmd_web(args):
                 self._json(goto(b["u"], b["v"], b.get("h", 0)))
             elif u == "/api/camera":
                 self._json(camera_set(self._body()))
+            elif u == "/api/preview-wb":
+                try:
+                    self._json(preview_wb_set(self._body()))
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
             elif u == "/api/wb":
                 self._json(wb_set(self._body()))
             elif u in ("/api/wb/map/config", "/api/wb/map/build", "/api/wb/map/load"):
