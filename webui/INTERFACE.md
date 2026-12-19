@@ -208,11 +208,14 @@ POST：
 
 ### 2.6 完整调试（`/run`）
 
+页面布局与比赛执行页（`UI/run_page.py`）一致：状态/计时/完成件数、相机画面、大屏预览、自检、本轮分拣、流程/错误；另保留「当前目标 (调试)」和完整流程控制按钮。开始完整流程时自动刷新一次自检。
+
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| GET | `/api/run/state` | — | `snapshot()` + `running` |
+| GET | `/api/run/state` | — | `snapshot()` + `running`：`targets[], scan_stat, slots{}, warnings[], last_result, events[{t,level,msg}], connected, mock, running, state, hint, elapsed_s, total_done, items[{seq,label,conf,slot,result,elapsed_s,message}], precheck[], precheck_ok, precheck_summary, scan_n` |
 | POST | `/api/run/start` | `{"max_items": int}`（默认 20） | `{"ok": true}`；已在运行或未连接为 `ok:false, error` |
 | POST | `/api/run/stop` | `{}` | `{"ok": true}` |
+| POST | `/api/run/precheck` | `{}` | `ok, precheck[], precheck_ok, precheck_summary` |
 | POST | `/api/run/estop` | `{}` | `{"ok": true}`；未连接 `{"ok": false, "error": "未连接"}` |
 
 注意：`/api/run`（无 `/state`）是视觉页的比赛报告查询；`/api/run/state` 是完整调试的状态。

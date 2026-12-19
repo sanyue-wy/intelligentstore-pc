@@ -11,30 +11,95 @@ from __future__ import annotations
 import copy
 import threading
 import time
+
+DEFAULT_HINT = "默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。"
+
+
 class FlowDebug:
-    def __init__(self, svc, client=None, target_to_dict=None, controller_timeout=12.0):
+    def __init__(self, svc, client=None, target_to_dict=None, controller_timeout=12.0,
+                 screen_client=None):
         # 12s 与比赛控制器默认 SORT_TIMEOUT_S=12.0 对齐; 该值会编码成 MOVE 帧的 timeout_ms。
         self.svc = svc
         self.client = client
         self.t2d = target_to_dict or (lambda t: {"label": getattr(t, "label", "")})
         self.controller_timeout = float(controller_timeout)
+        # 物理屏大屏客户端 (x5_remote :8756); 由调用方注入, 未注入时不影响调试台本身
+        self.screen = screen_client
+        self.screen_image_path = ""
         from UI.planner import SorterPlanner
         self.planner = SorterPlanner()
         self.targets = []
         self.scan_stat = None
         self.last_result = None
         self.events = []
+        self._t0 = time.time()
+        self.scan_n = 0
+        self.items = []
+        self.total_done = 0
+        self.elapsed_s = 0.0
+        self.state = "standby"
+        self.hint = DEFAULT_HINT
+        self.precheck = []
+        self.precheck_ok = True
+        self.precheck_summary = ""
+        self._lock = threading.RLock()
         self._controller = None
         self._virtual_gate = None
         self._virtual_client = None
         self._stop = False
+        self._full_active = False
+        self._run_t0 = None
         self._run_thread = None
 
     # ---------------------------------------------------------------- 内部
-    def _ev(self, msg):
-        self.events.append({"t": time.time(), "msg": str(msg)})
-        if len(self.events) > 240:
-            self.events = self.events[-240:]
+    def _ev(self, msg, level="info"):
+        with self._lock:
+            self.events.append({"t": round(time.time() - self._t0, 1),
+                                "level": level, "msg": str(msg)})
+            if len(self.events) > 240:
+                self.events = self.events[-240:]
+
+    def _screen_push(self, seq, name, total, image_path="", stage="分拣中", color="", wait=False):
+        """把分拣成功页推给物理屏 (:8756)。未注入大屏客户端或服务不可达时静默跳过。"""
+        client = self.screen
+        if client is None:
+            return False
+        try:
+            if image_path:
+                self.screen_image_path = image_path
+            client.show(seq=seq, name=name, total=total,
+                        image_path=image_path, stage=stage, color=color)
+            if wait:
+                client.flush(1.0)
+            return True
+        except Exception:
+            return False
+
+    def _save_shot(self, target, idx):
+        """裁剪货物图片, 供物理屏分拣成功页显示 (与 UI/run_competition.py 的 _save_crop 一致)。"""
+        try:
+            import cv2
+            frame = self.svc.get_latest_raw_frame()
+            if frame is None:
+                return ""
+            h, w = frame.shape[:2]
+            bbox = getattr(target, "bbox", None)
+            if bbox:
+                x1, y1, x2, y2 = [int(v) for v in bbox]
+            else:
+                cx = int(getattr(target, "u_pixel", 0))
+                cy = int(getattr(target, "v_pixel", 0))
+                x1, y1, x2, y2 = cx - 60, cy - 60, cx + 60, cy + 60
+            pad = 20
+            x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
+            x2, y2 = min(w, x2 + pad), min(h, y2 + pad)
+            if x2 <= x1 or y2 <= y1:
+                return ""
+            path = "/tmp/x5_goods_%03d.jpg" % int(idx)
+            cv2.imwrite(path, frame[y1:y2, x1:x2])
+            return path
+        except Exception:
+            return ""
 
     def _ctrl(self):
         if self._controller is None and self.client is not None:
@@ -54,7 +119,7 @@ class FlowDebug:
                 self._controller = None
                 return True
         except Exception as e:
-            self._ev("Mock 连接失败: %s" % e)
+            self._ev("Mock 连接失败: %s" % e, "error")
         return False
 
     def _pick_authority(self):
@@ -104,7 +169,9 @@ class FlowDebug:
         stat = getattr(self.svc, "last_scan", None)
         if not isinstance(stat, dict):
             stat = aux if isinstance(aux, dict) else None
-        self.scan_stat = stat
+        with self._lock:
+            self.scan_stat = stat
+            self.scan_n += 1
         self._ev("扫描: %d 件" % len(self.targets))
         return {"ok": True, "targets": [self.t2d(t) for t in self.targets], "stat": stat}
 
@@ -166,36 +233,36 @@ class FlowDebug:
             self.scan()
             chosen, err = self._pick_exec_target()
             if chosen is None:
-                self._ev("拒绝执行：%s" % err)
+                self._ev("拒绝执行：%s" % err, "warn")
                 return {"ok": False, "error": err}
             authority = self.svc
         allowed, reason = authority.validate_auto_pick(chosen)
         if not allowed and reason == "tray_authorization_expired":
             # 单步操作时扫描与执行可能间隔数秒, 授权随扫描帧过期; 执行前重扫取得新授权。
-            self._ev("视觉授权已过期，执行前重新扫描确认")
+            self._ev("视觉授权已过期，执行前重新扫描确认", "warn")
             self.scan()
             chosen, err = self._pick_exec_target()
             if chosen is None:
-                self._ev("拒绝执行：%s" % err)
+                self._ev("拒绝执行：%s" % err, "warn")
                 return {"ok": False, "error": err}
             authority = self._pick_authority()
             allowed, reason = authority.validate_auto_pick(chosen)
         if not allowed:
-            self._ev("拒绝执行：%s" % reason)
+            self._ev("拒绝执行：%s" % reason, "warn")
             return {"ok": False, "error": reason}
         reason = self.planner.assess(chosen, self.targets)
         if reason:
             if strict:
-                self._ev("拒绝执行：%s" % reason)
+                self._ev("拒绝执行：%s" % reason, "warn")
                 return {"ok": False, "error": reason}
-            self._ev("提示：%s（已放行继续执行）" % reason)
+            self._ev("提示：%s（已放行继续执行）" % reason, "warn")
         x, y = chosen.x_mm, chosen.y_mm
         self.client.motion_calib_path = getattr(self.svc.calibrator, "config_path", None)
         try:
             slot = int(self.planner.slot_for(chosen))
         except Exception:
             slot = 0
-        self._ev("执行: %s -> %d 号盒 (%.1f, %.1f)" % (getattr(chosen, "label", ""), slot, x, y))
+        self._ev("执行: %s -> %d 号盒 (%.1f, %.1f)" % (getattr(chosen, "label", ""), slot + 1, x, y))
         hold = getattr(self.svc, "begin_preview_hold", None)
         release = getattr(self.svc, "end_preview_hold", None)
         try:
@@ -203,6 +270,7 @@ class FlowDebug:
                 hold()
             res = self._ctrl().sort_one(x, y, slot, auto_pick=AutoPickAuthorization(authority, chosen))
         except Exception as e:
+            self._ev("动作异常: %s" % e, "error")
             return {"ok": False, "error": "动作异常: %s" % e}
         finally:
             if callable(release):
@@ -222,8 +290,41 @@ class FlowDebug:
             except Exception:
                 pass
             self.targets = [t for t in self.targets if t is not chosen]
+        if self._full_active:
+            try:
+                conf = round(float(getattr(chosen, "confidence", 0) or 0), 3)
+            except (TypeError, ValueError):
+                conf = 0.0
+            with self._lock:
+                if d["success"]:
+                    self.total_done += 1
+                item = {
+                    "seq": self.total_done if d["success"] else None,
+                    "label": getattr(chosen, "label", "") or getattr(chosen, "color", ""),
+                    "category": getattr(chosen, "category", ""),
+                    "conf": conf,
+                    "slot": slot + 1,
+                    "result": ("ok" if d["success"] else "estop" if d["fatal"]
+                               else "grip_fail" if d["grip_fail"] else "fail"),
+                    "elapsed_s": d["elapsed_s"],
+                    "message": d["message"],
+                    "u": getattr(chosen, "u_pixel", None),
+                    "v": getattr(chosen, "v_pixel", None),
+                    "x_mm": getattr(chosen, "x_mm", None),
+                    "y_mm": getattr(chosen, "y_mm", None),
+                }
+                self.items.append(item)
+                if len(self.items) > 120:
+                    self.items = self.items[-120:]
+        if d["success"]:
+            seq = self.total_done if self._full_active else self.total_done + 1
+            name = getattr(chosen, "label", "") or getattr(chosen, "color", "")
+            shot = self._save_shot(chosen, seq)
+            self._screen_push(seq, name, seq, shot, stage="分拣中",
+                              color=getattr(chosen, "color", ""), wait=True)
         self.last_result = d
-        self._ev("结果: %s %s" % ("成功" if d["success"] else "失败", d["message"]))
+        level = "info" if d["success"] else ("error" if d["fatal"] else "warn")
+        self._ev("结果: %s %s" % ("成功" if d["success"] else "失败", d["message"]), level)
         return d
 
     def shake(self):
@@ -238,62 +339,161 @@ class FlowDebug:
 
     def reset(self):
         from UI.planner import SorterPlanner
-        self.planner = SorterPlanner()
-        self.targets = []
-        self.last_result = None
-        self.events = []
-        self._stop = True
-        self._ev("已重置")
+        with self._lock:
+            self.planner = SorterPlanner()
+            self.targets = []
+            self.last_result = None
+            self.events = []
+            self.items = []
+            self.total_done = 0
+            self.elapsed_s = 0.0
+            self.scan_n = 0
+            self.state = "standby"
+            self.hint = DEFAULT_HINT
+            self.precheck = []
+            self.precheck_ok = True
+            self.precheck_summary = ""
+            self._t0 = time.time()
+            self._run_t0 = None
+            self._stop = True
+            self._full_active = False
+            self.screen_image_path = ""
+            self._ev("已重置")
+        self._screen_push(0, "等待开始", 0, stage="待机")
         return {"ok": True}
 
     # ---------------------------------------------------------------- 完整流程
     def start_full(self, body=None):
         body = body or {}
-        if self._run_thread is not None and self._run_thread.is_alive():
+        if self.running():
             return {"ok": False, "error": "完整流程已在运行"}
         if not self._ensure_client():
             return {"ok": False, "error": "未连接下位机"}
-        self._stop = False
-        max_items = int(body.get("max_items") or 20)
-        self._ev("===== 开始完整流程 (最多 %d 件) =====" % max_items)
+        try:
+            max_items = int(body.get("max_items") or 20)
+        except (TypeError, ValueError):
+            max_items = 20
+        max_items = max(1, min(max_items, 999))
+        with self._lock:
+            self._stop = False
+            self._full_active = True
+            self.items = []
+            self.total_done = 0
+            self.elapsed_s = 0.0
+            self._run_t0 = time.time()
+            self.state = "running"
+            self.hint = "完整流程运行中 (最多 %d 件)" % max_items
+            self.last_result = None
+            self.screen_image_path = ""
+            self._ev("===== 开始完整流程 (最多 %d 件) =====" % max_items)
+        self._screen_push(0, "开始分拣", 0, stage="分拣中")
         self._run_thread = threading.Thread(target=self._full_loop, args=(max_items,),
                                              name="FlowFull", daemon=True)
         self._run_thread.start()
         return {"ok": True}
 
     def _full_loop(self, max_items):
-        for _ in range(max_items):
-            if self._stop:
-                break
-            self.scan()
-            if not self.targets:
-                self._ev("无目标, 结束")
-                break
-            r = self.exec_one({"strict": True})
-            if not r.get("ok"):
-                if r.get("fatal"):
-                    self._ev("急停/致命错误, 结束")
+        result = "完成"
+        error = None
+        try:
+            try:
+                self.refresh_precheck()
+            except Exception as e:
+                self._ev("自检异常: %s" % e, "warn")
+            for _ in range(max_items):
+                if self._stop:
+                    result = "已停止"
                     break
-                if r.get("error"):
-                    self._ev("本件失败: %s" % r["error"])
-        self._ev("===== 完整流程结束 =====")
+                self.scan()
+                if not self.targets:
+                    result = "无目标"
+                    self._ev("无目标, 结束", "warn")
+                    break
+                r = self.exec_one({"strict": True})
+                if not r.get("ok"):
+                    if r.get("fatal"):
+                        result = "急停/致命错误"
+                        self._ev("急停/致命错误, 结束", "error")
+                        break
+                    if r.get("error"):
+                        self._ev("本件失败: %s" % r["error"], "warn")
+            else:
+                result = "已停止" if self._stop else "达到件数上限"
+            self._ev("===== 完整流程结束 (%s) =====" % result)
+        except Exception as e:
+            error = e
+            self._ev("完整流程异常: %s" % e, "error")
+        finally:
+            with self._lock:
+                self._full_active = False
+                if self._run_t0 is not None:
+                    self.elapsed_s = round(time.time() - self._run_t0, 1)
+                self.state = "error" if error is not None else "finished"
+                self.hint = ("完整流程异常: %s" % error if error is not None else
+                             "完整流程结束: %s (%d 件, %.1fs)" % (
+                                 result, self.total_done, self.elapsed_s))
+            _scr_name = "全部完成" if result in ("完成", "达到件数上限") else ("本轮" + result)
+            self._screen_push(self.total_done, _scr_name, self.total_done,
+                              self.screen_image_path, stage="已完成")
 
     def stop_full(self):
-        self._stop = True
+        with self._lock:
+            self._stop = True
+            was_running = self.running()
+        if was_running:
+            self._ev("已请求停止完整流程", "warn")
         return {"ok": True}
 
     def running(self):
         return bool(self._run_thread is not None and self._run_thread.is_alive())
 
+    def refresh_precheck(self):
+        try:
+            from UI.precheck import run_precheck, summarize
+            items = list(run_precheck(vision=self.svc, client=self.client) or [])
+            for idx, item in enumerate(items):
+                if (item.get("name") == "下位机" and not item.get("ok")
+                        and not str(item.get("detail", "")).strip()):
+                    item = dict(item)
+                    item["detail"] = "未连接 (开始完整流程时自动使用 MockSTM32; 真机请先在通讯调试页连接)"
+                    if item.get("level") == "error":
+                        item["level"] = "warn"
+                    items[idx] = item
+            summary = summarize(items) if items else ""
+        except Exception as e:
+            items = [{"name": "自检", "ok": False, "detail": str(e), "level": "error"}]
+            summary = "未通过: 自检"
+        bad = [i for i in items if i.get("level") == "error"]
+        with self._lock:
+            self.precheck = items
+            self.precheck_ok = not bad
+            self.precheck_summary = summary
+        return {"ok": True, "precheck": list(items), "precheck_ok": not bad,
+                "precheck_summary": summary}
+
     # ---------------------------------------------------------------- 快照
     def snapshot(self):
-        return {
-            "targets": [self.t2d(t) for t in self.targets],
-            "scan_stat": self.scan_stat,
-            "slots": self.planner.slots_summary(),
-            "warnings": list(getattr(self.planner, "warnings", []) or []),
-            "last_result": self.last_result,
-            "events": self.events[-80:],
-            "connected": bool(self.client and getattr(self.client, "is_connected", False)),
-            "running": self.running(),
-        }
+        with self._lock:
+            elapsed = self.elapsed_s
+            if self.state == "running" and self._run_t0 is not None:
+                elapsed = round(time.time() - self._run_t0, 1)
+            return {
+                "targets": [self.t2d(t) for t in self.targets],
+                "scan_stat": self.scan_stat,
+                "slots": self.planner.slots_summary(),
+                "warnings": list(getattr(self.planner, "warnings", []) or []),
+                "last_result": self.last_result,
+                "events": list(self.events[-80:]),
+                "connected": bool(self.client and getattr(self.client, "is_connected", False)),
+                "mock": bool(self.client and getattr(self.client, "is_mock", False)),
+                "running": self.running(),
+                "state": self.state,
+                "hint": self.hint,
+                "elapsed_s": elapsed,
+                "total_done": self.total_done,
+                "items": list(self.items[-40:]),
+                "precheck": list(self.precheck),
+                "precheck_ok": self.precheck_ok,
+                "precheck_summary": self.precheck_summary,
+                "scan_n": self.scan_n,
+            }

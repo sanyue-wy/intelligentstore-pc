@@ -81,7 +81,7 @@ do_GET / do_POST
 - `scan()`：调视觉服务扫描，保存 `targets`。
 - `plan()`：`SorterPlanner.pick_next()` 选件，`assess()` 给原因，`slots_summary()` 给盒位。
 - `exec_one()`：未连接时自动 `connect_mock()`；取 `x_mm/y_mm` 或像素换算，`CompetitionController.sort_one()` 执行一件。
-- `start_full()`：启动 `FlowFull` 守护线程，最多 `max_items` 件；每轮 `scan()` → 无目标结束 → `exec_one({})`；`fatal` 或 `stop` 退出。
+- `start_full()`：启动 `FlowFull` 守护线程，最多 `max_items` 件；每轮 `scan()` → 无目标结束 → `exec_one({"strict": True})`；`fatal` 或 `stop` 退出。线程启动时自动刷新自检，并记录 `items/total_done/elapsed_s/state/hint`，供 `/run` 页按比赛执行页布局展示。
 - 完整流程与单步共用同一个 `FlowDebug` 实例和同一个通讯客户端。
 
 ### 4.5 设置页任务

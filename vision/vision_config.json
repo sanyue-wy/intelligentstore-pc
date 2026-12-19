@@ -34,11 +34,11 @@
     "path": "",
     "exposure_us": 7800,
     "gain_db": 12,
-    "wb_kelvin": 5000,
+    "wb_kelvin": 3800,
     "preview_wb": {
-      "red_gain": 0.9,
-      "green_gain": 1.33,
-      "blue_gain": 0.9
+      "red_gain": 1.0,
+      "green_gain": 1.0,
+      "blue_gain": 1.0
     },
     "swap_rb": false,
     "stale_s": 2.0

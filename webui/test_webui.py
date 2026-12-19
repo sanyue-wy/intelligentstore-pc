@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 import urllib.request
 
@@ -89,6 +90,9 @@ class WebuiTest(unittest.TestCase):
             h = pages.page(p)
             self.assertIn("智能分拣调试台", h)
             self.assertIn("/static/app.css", h)
+        h = pages.page("/run")
+        for marker in ("自检", "本轮分拣", "流程 / 错误", "大屏预览", "当前目标"):
+            self.assertIn(marker, h)
         self.assertIsNone(pages.page("/nope"))
 
     def test_comm_mock(self):
@@ -135,6 +139,99 @@ class WebuiTest(unittest.TestCase):
         r = fd.plan()
         self.assertFalse(r["ok"])
         self.assertIn("tray_observation_unreliable", r["reason"])
+
+    def test_full_run_exposes_competition_state_fields(self):
+        target = SimpleNamespace(
+            id=1, label="red", color="red", category="cube|red|", confidence=0.9,
+            x_mm=10.0, y_mm=20.0, u_pixel=1.0, v_pixel=2.0,
+            auto_pick_allowed=True, auto_pick_reason="",
+        )
+        svc = SimpleNamespace(
+            scan=lambda: ([target], {"n": 1}),
+            validate_auto_pick=lambda _target: (True, ""),
+            calibrator=SimpleNamespace(config_path=None),
+            begin_preview_hold=lambda: None,
+            end_preview_hold=lambda: None,
+        )
+        client = SimpleNamespace(is_mock=False, is_connected=True, motion_calib_path=None)
+        fd = FlowDebug(svc, client=client, target_to_dict=lambda t: {"label": t.label})
+        fd.planner = SimpleNamespace(
+            pick_next=lambda _targets: target,
+            assess=lambda _target, _targets: None,
+            slot_for=lambda _target: 0,
+            mark_done=lambda _target: None,
+            slots_summary=lambda: {"1": {"label": "red", "count": 1}},
+            warnings=[],
+        )
+        result = SimpleNamespace(success=True, fatal=False, grip_fail=False, slot_fail=False,
+                                 elapsed_s=1.5, message="ok")
+        fd._controller = SimpleNamespace(sort_one=lambda *args, **kwargs: result)
+        self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+        fd._run_thread.join(timeout=5)
+        self.assertFalse(fd.running())
+        s = fd.snapshot()
+        self.assertEqual(s["state"], "finished")
+        self.assertEqual(s["total_done"], 1)
+        self.assertEqual(len(s["items"]), 1)
+        item = s["items"][0]
+        self.assertEqual(item["seq"], 1)
+        self.assertEqual(item["label"], "red")
+        self.assertEqual(item["slot"], 1)
+        self.assertEqual(item["result"], "ok")
+        self.assertIsInstance(s["elapsed_s"], float)
+        self.assertTrue(s["precheck"])
+        self.assertIn("precheck_summary", s)
+        self.assertIn("events", s)
+        self.assertTrue(all("level" in e for e in s["events"]))
+        fd.reset()
+        s = fd.snapshot()
+        self.assertEqual(s["state"], "standby")
+        self.assertEqual(s["total_done"], 0)
+        self.assertEqual(s["items"], [])
+        self.assertEqual(s["events"][-1]["msg"], "已重置")
+
+    def test_flow_pushes_physical_screen(self):
+        target = SimpleNamespace(
+            id=1, label="红色半球", color="红色", category="hemisphere|red|", confidence=0.9,
+            x_mm=10.0, y_mm=20.0, u_pixel=1.0, v_pixel=2.0, bbox=(0, 0, 10, 10),
+            auto_pick_allowed=True, auto_pick_reason="",
+        )
+        svc = SimpleNamespace(
+            scan=lambda: ([target], {"n": 1}),
+            validate_auto_pick=lambda _target: (True, ""),
+            calibrator=SimpleNamespace(config_path=None),
+            begin_preview_hold=lambda: None,
+            end_preview_hold=lambda: None,
+        )
+        client = SimpleNamespace(is_mock=False, is_connected=True, motion_calib_path=None)
+        pushes = []
+
+        class FakeScreen:
+            def show(self, **kw):
+                pushes.append(kw)
+
+            def flush(self, timeout=1.0):
+                return True
+
+        fd = FlowDebug(svc, client=client, target_to_dict=lambda t: {"label": t.label},
+                       screen_client=FakeScreen())
+        fd.planner = SimpleNamespace(
+            pick_next=lambda _targets: target,
+            assess=lambda _target, _targets: None,
+            slot_for=lambda _target: 0,
+            mark_done=lambda _target: None,
+            slots_summary=lambda: {"1": {"label": "红色半球", "count": 1}},
+            warnings=[],
+        )
+        result = SimpleNamespace(success=True, fatal=False, grip_fail=False, slot_fail=False,
+                                 elapsed_s=1.5, message="ok")
+        fd._controller = SimpleNamespace(sort_one=lambda *args, **kwargs: result)
+        self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+        fd._run_thread.join(timeout=5)
+        names = [(p["seq"], p["name"], p["total"], p["stage"]) for p in pushes]
+        self.assertEqual(names[0], (0, "开始分拣", 0, "分拣中"))
+        self.assertEqual(names[1][:3], (1, "红色半球", 1))
+        self.assertEqual(names[-1], (1, "全部完成", 1, "已完成"))
 
     def test_run_page_http(self):
         from UI.run_page import RunPage

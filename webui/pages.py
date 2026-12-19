@@ -175,38 +175,72 @@ poll(refresh,900);
 
 # ------------------------------------------------------------------ 完整调试
 _RUN_BODY = """
-<div class="row">
-  <button class="btn primary" id="bstart" onclick="start()">开始完整流程</button>
-  <button class="btn warn" onclick="stop()">暂停 / 停止</button>
-  <button class="btn danger" onclick="estop()">急停</button>
+<div class="row" style="align-items:center">
+  <span id="state" class="stat idle">待机</span>
+  <span id="timer" class="mono" style="font-size:22px">0.0s</span>
+  <span id="done" class="mono" style="font-size:22px">0 件</span>
   <span id="runbadge" class="badge">--</span>
-  <span class="muted">默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。</span>
+  <span style="flex:1"></span>
+  <button class="btn primary" id="bstart" onclick="start()">开始完整流程</button>
+  <button class="btn warn" id="bstop" onclick="stop()">暂停 / 停止</button>
+  <button class="btn danger" onclick="estop()">急停</button>
+  <button class="btn ghost" id="bcheck" onclick="precheck()">刷新自检</button>
 </div>
-<div class="grid2" style="margin-top:12px">
+<div class="row"><span id="hint" class="muted">默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。</span></div>
+<div class="grid2" style="margin-top:6px">
   <div class="card"><h3>相机画面 (实时识别叠加)</h3>
     <img id="cam" src="/stream" style="width:100%;border-radius:6px;border:1px solid #2a3444"></div>
-  <div class="card"><h3>当前目标 / 料盒</h3>
-    <table id="targets"></table><div id="slots" class="mono" style="margin-top:8px"></div></div>
+  <div class="card"><h3>大屏预览 (与装置屏一致)</h3>
+    <img id="scr" src="/screen.png" style="width:100%;border-radius:6px;border:1px solid #2a3444"></div>
+  <div class="card"><h3>自检 <span id="checksum"></span></h3><table id="check"></table></div>
+  <div class="card"><h3>本轮分拣</h3><table id="items"></table>
+    <div id="slots" class="mono" style="margin-top:8px"></div><div id="warn" class="warn" style="margin-top:6px"></div></div>
 </div>
-<div class="card" style="margin-top:12px"><h3>通讯 / 事件</h3><div class="log" id="log"></div></div>
+<div class="card" style="margin-top:12px"><h3>当前目标 (调试)</h3><table id="targets"></table></div>
+<div class="card" style="margin-top:12px"><h3>流程 / 错误</h3><div class="log mono" id="log" style="height:260px"></div></div>
 """
 
 _RUN_JS = """
 async function start(){let d=await post('/api/run/start');toast(d.ok?'已开始完整流程':'无法开始: '+(d.error||''),d.ok);refresh()}
-async function stop(){let d=await post('/api/run/stop');toast('已请求停止',d.ok);refresh()}
+async function stop(){let d=await post('/api/run/stop');toast(d.ok?'已请求停止':'停止失败',d.ok);refresh()}
 async function estop(){let d=await post('/api/run/estop');toast(d.ok?'已发送急停':'急停失败: '+(d.error||''),d.ok===true)}
+async function precheck(){let d=await post('/api/run/precheck');toast(d.ok?(d.precheck_summary||'自检完成'):('自检失败: '+(d.error||'')),d.ok);refresh()}
+const SN={standby:'待机',running:'运行中',finished:'已完成',error:'异常'};
+let lastScan=-1;
+let autoChecked=false;
 async function refresh(){
   let d=await J('/api/run/state');
-  let run=d.running;
-  $('runbadge').innerText=run?'运行中':'空闲';
-  $('runbadge').className='badge '+(run?'ok':'');
-  $('bstart').disabled=run;
+  let st=d.state||(d.running?'running':'standby');
+  $('state').innerText=SN[st]||st;
+  $('state').className='stat '+(st=='running'?'ok':st=='error'?'bad':'idle');
+  $('timer').innerText=Number(d.elapsed_s||0).toFixed(1)+'s';
+  $('done').innerText=(d.total_done||0)+' 件';
+  $('runbadge').innerText=d.connected?(d.mock?'下位机: Mock 已连接':'下位机: 已连接'):'下位机: 未连接 (执行时自动 Mock)';
+  $('runbadge').className='badge '+(d.connected?'ok':'');
+  $('hint').innerText=d.hint||'默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。';
+  $('bstart').disabled=!!d.running;
+  $('bstop').disabled=!d.running;
+  $('checksum').innerHTML=d.precheck_summary?('<span class="'+(d.precheck_ok?'ok':'bad')+'">'+esc(d.precheck_summary)+'</span>'):'';
+  let pc=d.precheck||[];
+  $('check').innerHTML=pc.map(i=>'<tr><td class="'+(i.level=='ok'?'ok':i.level=='warn'?'warn':'bad')+'">'+
+    (i.level=='ok'?'✔':i.level=='warn'?'!':'✘')+' '+esc(i.name)+'</td><td>'+esc(i.detail)+'</td></tr>').join('')||
+    '<tr><td colspan=2 class="muted">(未自检, 点「刷新自检」或在开始完整流程时自动检查)</td></tr>';
+  let its=(d.items||[]).slice(-14).reverse();
+  $('items').innerHTML='<tr><th>#</th><th>货物</th><th>置信</th><th>盒</th><th>结果</th><th>用时</th></tr>'+
+    (its.map(i=>'<tr><td>'+esc(i.seq===null||i.seq===undefined?'':i.seq)+'</td><td>'+esc(i.label)+'</td><td>'+
+      (i.conf||0).toFixed(2)+'</td><td>'+esc(i.slot)+'</td><td class="'+(i.result=='ok'?'ok':'bad')+'">'+
+      esc(i.result)+'</td><td>'+Number(i.elapsed_s||0).toFixed(1)+'s</td></tr>').join('')||
+      '<tr><td colspan=6 class="muted">(无)</td></tr>');
+  $('slots').innerHTML=Object.entries(d.slots||{}).map(([k,v])=>esc(k)+'号盒: '+esc(v.label)+' ×'+v.count).join('<br>');
+  $('warn').innerHTML=(d.warnings||[]).map(w=>esc(w)).join('<br>');
   let ts=d.targets||[];
   $('targets').innerHTML='<tr><th>#</th><th>名称</th><th>置信</th><th>mm</th></tr>'+
-    ts.map(t=>'<tr><td>'+esc(t.id)+'</td><td>'+esc(t.label)+'</td><td>'+(t.conf||0).toFixed(2)+'</td><td>'+esc(t.x_mm)+','+esc(t.y_mm)+'</td></tr>').join('')||'<tr><td colspan=4 class="muted">(无)</td></tr>';
-  $('slots').innerHTML=Object.entries(d.slots||{}).map(([k,v])=>k+' 号盒: '+esc(v.label)+' ×'+v.count).join('<br>');
-  $('log').innerHTML=(d.events||[]).map(e=>'<div class="ev">['+e.t.toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
-  $('log').scrollTop=$('log').scrollHeight;
+    (ts.map(t=>'<tr><td>'+esc(t.id)+'</td><td>'+esc(t.label)+'</td><td>'+(t.conf||0).toFixed(2)+'</td><td>'+
+      esc(t.x_mm)+','+esc(t.y_mm)+'</td></tr>').join('')||'<tr><td colspan=4 class="muted">(无)</td></tr>');
+  $('log').innerHTML=(d.events||[]).slice(-60).reverse().map(e=>'<div class="'+
+    (e.level=='error'?'bad':e.level=='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
+  if(d.scan_n!==lastScan){lastScan=d.scan_n;$('scr').src='/screen.png?'+Date.now();}
+  if(!autoChecked&&!pc.length&&!d.running){autoChecked=true;post('/api/run/precheck').then(()=>refresh());}
 }
 poll(refresh,900);
 """

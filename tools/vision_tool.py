@@ -639,7 +639,13 @@ def cmd_web(args):
             _shared_client = None
         # A2: 把 calibrator 交给 /comm 页, MOVE 才能在发送前用 vision/limits.py 的同一检查函数拦越界
         _webui_comm = CommDebug(_shared_client, calibrator=svc.calibrator)
-        _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d)
+        try:
+            from UI.remote_screen_client import ScreenClient
+            _screen_client = ScreenClient()
+        except Exception:
+            _screen_client = None
+        _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d,
+                                screen_client=_screen_client)
         _webui_settings = SettingsDebug()
         log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程 / 设置")
     except Exception as e:
@@ -1007,6 +1013,26 @@ def cmd_web(args):
     def screen_png():
         from UI.display_ui import render_screen
         import io as _io
+        import urllib.request as _urlreq
+
+        def _render(seq, name, total, image_path, stage):
+            buf = _io.BytesIO()
+            render_screen(seq, name, total, image_path or "", stage).save(buf, "PNG")
+            return buf.getvalue()
+
+        # 「大屏预览」直接读物理屏大屏服务的当前状态 (:8756), 保证与装置屏一致。
+        # 大屏服务不可达时才回退到实时识别预览。
+        try:
+            with _urlreq.urlopen("http://127.0.0.1:8756/api/state", timeout=0.5) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            if isinstance(st, dict):
+                img_path = getattr(_webui_flow, "screen_image_path", "") if _webui_flow is not None else ""
+                return _render(int(st.get("seq") or 0), str(st.get("name") or "--"),
+                               int(st.get("total") or 0), img_path,
+                               str(st.get("stage") or "分拣中"))
+        except Exception:
+            pass
+
         ts = svc._latest_targets
         frame = svc.get_latest_raw_frame()
         name, img_path = "等待开始", ""
@@ -1019,9 +1045,7 @@ def cmd_web(args):
                 crop = frame[max(0, y1 - 20):min(h, y2 + 20), max(0, x1 - 20):min(w, x2 + 20)]
                 img_path = "/tmp/_screen_preview.jpg"
                 cv2.imwrite(img_path, crop)
-        buf = _io.BytesIO()
-        render_screen(1 if ts else 0, name, 1 if ts else 0, img_path, "分拣中" if ts else "待机").save(buf, "PNG")
-        return buf.getvalue()
+        return _render(1 if ts else 0, name, 1 if ts else 0, img_path, "分拣中" if ts else "待机")
 
     view = {"undist": False, "infer": False}
     preview_wb_lock = threading.RLock()
@@ -1766,6 +1790,8 @@ def cmd_web(args):
                 self._json(_webui_flow.start_full(self._body()))
             elif _webui_flow is not None and u == "/api/run/stop":
                 self._json(_webui_flow.stop_full())
+            elif _webui_flow is not None and u == "/api/run/precheck":
+                self._json(_webui_flow.refresh_precheck())
             elif _webui_flow is not None and u == "/api/run/estop":
                 c = _webui_flow.client
                 self._json({"ok": bool(c and getattr(c, "is_connected", False) and c.send_estop())}
