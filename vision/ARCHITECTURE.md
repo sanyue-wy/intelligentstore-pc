@@ -74,7 +74,7 @@ VisionService.start()
 
 ### 4.3 预览线程（`VisionWorker`）
 
-`wait_frame(seq, 0.5)` 等新帧；首帧后跑一次 `self_check()`。`continuous_detect=True` 时非阻塞抢 `_detect_lock`：`detect_fast()`（无此方法则 `detect()`）→ `annotate()` → 更新 `_latest_*`；有目标时向 `TOPIC_VISION_TARGET` 发布 `targets[0]`。每 1 秒更新 fps、发心跳。抢不到锁直接跳过本帧，不排队。
+`wait_frame(seq, 0.5)` 等新帧；首帧后跑一次 `self_check()`。`continuous_detect=True` 时非阻塞抢 `_detect_lock`：`detect_fast()`（无此方法则 `detect()`）→ `annotate()` → 更新 `_latest_*`。每 1 秒更新 fps。抢不到锁直接跳过本帧，不排队。
 
 ### 4.4 `scan()`（比赛唯一识别入口）
 
@@ -91,7 +91,6 @@ _detect_lock:
 _filter_limits(targets)  # 越界剔除，写 last_scan_rejects
 _latest_targets/_latest_annotated
 last_scan = {ok, frames, targets, limit_rejected, grab_ms, detect_ms, rejected, color_conflicts, time}
-bus.publish(TOPIC_VISION_TARGET, kept)
 _enqueue_record(raw, ann, kept)
 ```
 

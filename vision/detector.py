@@ -17,7 +17,7 @@ ColorRange 已上移至 interfaces.py 作为 UI 契约的一部分, 此处仅 re
 
 降采样只发生在 detect() 内部: 检测完成后, 质心像素坐标会按 1/scale
 还原回 **调用方传入的原始图像尺寸**, 再做标定换算。因此
-``annotate()`` / 调试界面 / 消息总线拿到的 u_pixel、v_pixel、x_mm、y_mm
+``annotate()`` / 调试界面 / 比赛流程拿到的 u_pixel、v_pixel、x_mm、y_mm
 语义与 1.0x 完全一致, 不会出现标注框按比例偏移。
 """
 
@@ -245,7 +245,7 @@ class WorkpieceDetector(WorkpieceDetectorBase):
         降采样 (self.scale < 1.0) 只在本方法内部生效:
         先缩小画面 -> 检测 -> 把质心像素坐标按 1/scale 还原回 **输入图像** 的
         像素坐标系, 再做标定换算。因此返回值语义与 scale=1.0 完全一致,
-        annotate() / 调试界面 / 消息总线无需任何改动, 也不会出现标注偏移。
+        annotate() / 调试界面 / 比赛流程无需任何改动, 也不会出现标注偏移。
         """
         if bgr_frame is None or bgr_frame.size == 0:
             return []

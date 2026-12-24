@@ -136,18 +136,18 @@ GPIO 消抖 `50ms`，轮询 `0.01s`；`START_KEY_CODES` 为空表示任意键。
 | `KEEP_RUNS` | `IS_RUNS_KEEP`，默认 `30` | 模块常量 |
 | `__init__` | `__init__(base: str = RUNS_DIR, model: str = "")` | 目录 `base/<YYYYmmdd_HHMMSS>` |
 | `items` | `@property items -> List[dict]` | 已记录件 |
-| `event` | `event(msg: str, level: str = "info") -> None` | 写事件并发布 `race/event` |
+| `event` | `event(msg: str, level: str = "info") -> None` | 写事件 |
 | `warn_once` | `warn_once(msg: str) -> None` | 去重告警 |
-| `item` | `item(**kw) -> dict` | 记录一件，复制截图，发布 `race/item` |
+| `item` | `item(**kw) -> dict` | 记录一件，复制截图 |
 | `save_scan_image` | `save_scan_image(ann, idx: int, raw=None, targets=None) -> str` | 保存原图/标注图 |
 | `color_conflict_report` | `color_conflict_report() -> Dict[str, Any]` | 颜色冲突双口径 |
 | `core_of` | `@staticmethod core_of(category) -> str` | 取 `形状|颜色|` |
 | `category_core_counts` | `category_core_counts() -> Dict[str, int]` | 按类核心聚合 |
-| `finish` | `finish(result: str, total_done: int, slots: Optional[dict] = None) -> None` | 收尾并发布 `race/state` |
+| `finish` | `finish(result: str, total_done: int, slots: Optional[dict] = None) -> None` | 收尾汇总 |
 | `save` | `save() -> None` | 写 `report.json` |
 | `list_runs` | `list_runs(base: str = RUNS_DIR) -> List[dict]`（模块函数） | 返回 `id/start/result/total_done/elapsed_s/warnings` |
 
-`_prune` 保留最近 `KEEP_RUNS` 个目录。总线不可用时静默跳过，不影响流程。
+`_prune` 保留最近 `KEEP_RUNS` 个目录。
 
 #### `CompetitionApp`（`UI/run_competition.py`）
 

@@ -36,7 +36,7 @@ UI/run_competition.py  CompetitionApp
                               │ success
                 display_ui.update_status ──► :8756 大屏
                               │ flush(1.0)
-                     run_report.item ──► report.json / race/item
+                     run_report.item ──► report.json
 ```
 
 ## 3. 内部组成
@@ -150,7 +150,6 @@ while not stop_round:
 | 失败上限三组（位置/连续/累计） | 防止卡在不可达位置无限循环，也防止抖料掩盖 15s 判负 |
 | 一键启动只认待机后第一次触发 | 防止运行中误按导致重启 |
 | 大屏推送后台线程 + 静默降级 | 大屏服务不可达不能拖住比赛 |
-| 复盘旁路发布 `race/*` | 账本异常不影响比赛主流程 |
 | 执行页只读 + 四个动作 | 比赛运行中不能有遥控入口 |
 
 ## 6. 不变量与禁区
@@ -196,5 +195,4 @@ while not stop_round:
 - `CompetitionUI` 的 `force_local`/`fullscreen` 参数保留未用。
 - `PREFETCH_STAGE` 依赖「机械臂已离开相机视野」，现场需确认；开启后每件约省 `0.3~0.5s`。
 - 启动键的 GPIO 依赖 `Hobot.GPIO`，容器需 `--privileged`；USB 键依赖 `/dev/input` 透传。
-- `run_report.py` 首次使用时启动 `RaceLedger` 并常驻；总线实现异常时 `_race["bus"]=False`，之后不再重试。
 - 复盘目录保留 `IS_RUNS_KEEP=30` 轮，超出自动删除。

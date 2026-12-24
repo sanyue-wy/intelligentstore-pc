@@ -49,7 +49,7 @@
 
 | 成员 | 签名 | 说明 |
 |---|---|---|
-| `__init__` | `(bus: Optional[MessageBus] = None, detector_factory=None, continuous_detect: bool = True, config: Optional[VisionConfig] = None)` | `bus` 缺省取 `get_message_bus()`；构造 `CoordinateCalibrator` 和检测器 |
+| `__init__` | `(*, detector_factory=None, continuous_detect: bool = True, config: Optional[VisionConfig] = None)` | 仅限关键字参数；构造 `CoordinateCalibrator` 和检测器 |
 | `set_camera_source` | `(use_synthetic: bool = True, device_id=0)` | `use_synthetic=True` 强制 `type=synthetic`；`device_id` 非 0 覆盖 UVC 设备号 |
 | `set_camera_config` | `(**overrides)` | 合并 `_cam_cfg`，运行中自动 `stop()`/`start()` |
 | `start` | `()` | 先跑门禁；建 `FrameGrabber`，等待首帧最多 5 秒；起 `VisionWorker`、记录线程 |
@@ -68,7 +68,7 @@
 | `last_scan_rejects` | `List[Dict[str, Any]]` | 上次 scan 被限位拦下的目标证据 |
 | `warnings` | `List[str]` | 启动时配置告警 |
 
-`scan()` 副作用：持 `_detect_lock` 调 `detector.detect_multi()`（不存在则 `detect()`）；按置信度降序重排并写 `target_id=1..N`；用 `CoordinateCalibrator.check_target()` 过滤越界目标；向 `TOPIC_VISION_TARGET` 发布 `List[VisionTarget]`；写 `last_scan`；按 `record.enabled` 入队存图。线程安全：识别与预览共用一把推理锁；`scan()` 可在调用线程阻塞至 `scan.timeout_s`。
+`scan()` 副作用：持 `_detect_lock` 调 `detector.detect_multi()`（不存在则 `detect()`）；按置信度降序重排并写 `target_id=1..N`；用 `CoordinateCalibrator.check_target()` 过滤越界目标；写 `last_scan`；按 `record.enabled` 入队存图。线程安全：识别与预览共用一把推理锁；`scan()` 可在调用线程阻塞至 `scan.timeout_s`。
 
 ### 1.3 相机与采集（`vision/cameras/`）
 
