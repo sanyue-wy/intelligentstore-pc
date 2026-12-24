@@ -163,6 +163,51 @@ class DebugHTTPTest(unittest.TestCase):
         self.assertEqual(json.loads(data), {"ok": True})
         self.flow.restart_full.assert_called_once_with({})
 
+    def test_run_page_html_and_official_badge_isolation(self):
+        import importlib.util
+        pages_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages.py")
+        spec = importlib.util.spec_from_file_location("_real_webui_pages", pages_path)
+        real_pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real_pages)
+        server = Mock()
+        with ExitStack() as fakes:
+            fakes.enter_context(patch.object(self.tool, "build_service", return_value=self.svc))
+            fakes.enter_context(patch.object(self.tool, "ThreadingHTTPServer", server))
+            fakes.enter_context(patch.object(self.tool, "_competition_running", return_value=False))
+            fakes.enter_context(patch.dict(os.environ, {"IS_WEB_HOST": ""}))
+            fakes.enter_context(patch.object(sys, "argv", ["vision_tool.py", "web"]))
+            fakes.enter_context(patch.dict(sys.modules, {
+                "UI.run_report": SimpleNamespace(RUNS_DIR="unused", list_runs=Mock()),
+                "communication": SimpleNamespace(create_comm_client=Mock()),
+                "webui.comm_debug": SimpleNamespace(CommDebug=Mock()),
+                "webui.flow_debug": SimpleNamespace(FlowDebug=Mock(return_value=self.flow)),
+                "webui.pages": real_pages,
+                "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
+                "webui": SimpleNamespace(pages=real_pages),
+            }))
+            with self.assertLogs(self.tool.log, "INFO"):
+                self.tool.main()
+        self.handler = server.call_args.args[1]
+
+        code, _, run_html = self.request("GET", "/run")
+        self.assertEqual(code, 200)
+        run_text = run_html.decode("utf-8")
+        for marker in ("刷新重新开始", "复制全部日志", "仅复制错误 / 告警", "暂停日志刷新",
+                       'id="scrGrid"', "正式比赛 · ./is.sh web --arm"):
+            self.assertIn(marker, run_text)
+        self.assertNotIn('id="scr"', run_text)
+        self.assertNotIn("/screen.png", run_text)
+
+        code, _, root_html = self.request("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn("调试模式 · 非比赛", root_html.decode("utf-8"))
+
+        code, _, comm_html = self.request("GET", "/comm")
+        self.assertEqual(code, 200)
+        comm_text = comm_html.decode("utf-8")
+        self.assertIn("调试模式 · 非比赛", comm_text)
+        self.assertNotIn("正式比赛 · ./is.sh web --arm", comm_text)
+
 
 if __name__ == "__main__":
     unittest.main()

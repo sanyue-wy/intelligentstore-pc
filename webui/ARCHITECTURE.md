@@ -76,8 +76,9 @@ do_GET / do_POST
 - `scan()`：调视觉服务扫描，保存 `targets`。
 - `plan()`：`SorterPlanner.pick_next()` 选件，`assess()` 给原因，`slots_summary()` 给盒位。
 - `exec_one()`：未连接时自动 `connect_mock()`；取 `x_mm/y_mm` 或像素换算，`CompetitionController.sort_one()` 执行一件。
-- `start_full()`：启动 `FlowFull` 守护线程，最多 `max_items` 件；每轮 `scan()` → 无目标结束 → `exec_one({"strict": True})`；`fatal` 或 `stop` 退出。线程启动时自动刷新自检，并记录 `items/total_done/elapsed_s/state/hint`，供 `/run` 页按比赛执行页布局展示。
-- 完整流程与单步共用同一个 `FlowDebug` 实例和同一个通讯客户端。
+- `start_full()`：续跑语义（保留 `planner`、`items`、`total_done`、`elapsed_s`、`slot_images` 与 `screen_image_path`），持有 `_start_lock` 串行检查 `running()` 与启动 `FlowFull` 守护线程，最多再分 `max_items` 件；每轮 `scan()` → 无目标结束 → `exec_one({"strict": True})`；`fatal` 或 `stop` 退出。线程启动时自动刷新自检，并记录 `items/total_done/elapsed_s/state/hint`。
+- `restart_full()` 线程安全约束：通过非阻塞 `_restart_lock` 防重入，在锁外 `join` 等待旧 `FlowFull` 线程退出（上限 `min(controller_timeout + 2.0, 15.0)` 秒，超时未退出直接报错且不清状态）；确认旧线程退出后获取 `_start_lock`，在 `_lock` 内清零本轮缓存（不断开 `client`/`svc`、`run_id += 1`），再调用 `_start_full_locked()` 启动新线程，保证任何时刻最多只有一个分拣线程。
+- 完整流程与单步共用同一个 `FlowDebug` 实例和同一个通讯客户端；`allow_mock=False`（`--arm` 且 `OFFICIAL_NO_MOCK=True`）时 `_ensure_client()` 禁止退回 `MockSTM32`。
 
 ### 4.5 「点哪去哪」
 

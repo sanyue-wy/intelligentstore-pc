@@ -87,10 +87,18 @@ class WebuiTest(unittest.TestCase):
             self.assertIn("智能分拣调试台", h)
             self.assertIn("/static/app.css", h)
         h = pages.page("/run")
-        for marker in ("自检", "本轮分拣", "流程 / 错误", "大屏预览", "当前目标"):
+        for marker in ("自检", "本轮分拣", "流程 / 错误", "大屏预览", "当前目标",
+                       "刷新重新开始", "复制全部日志", "仅复制错误 / 告警", "暂停日志刷新",
+                       'id="scrGrid"', 'id="bestop"', "正式比赛 · ./is.sh web --arm"):
             self.assertIn(marker, h)
         self.assertIn('href="/screen"', h)
-        self.assertIn("screen_seq", h)
+        self.assertNotIn('id="scr"', h)
+        self.assertNotIn("/screen.png", h)
+        self.assertNotIn("screen_seq", h)
+        for other in ("/comm", "/flow", "/settings"):
+            oh = pages.page(other)
+            self.assertIn("调试模式 · 非比赛", oh)
+            self.assertNotIn("正式比赛 · ./is.sh web --arm", oh)
         self.assertIsNone(pages.page("/nope"))
 
     def test_screen_preview_uses_physical_state(self):

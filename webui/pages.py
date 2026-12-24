@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run"), ("设置", "/settings")]
+OFFICIAL_BADGE_ONLY_RUN = True
+SYNC_PHYSICAL_SCREEN_GRID = False
 
 
 def nav(active):
@@ -15,7 +17,10 @@ def nav(active):
     for name, href in LINKS:
         cls = ' class="on"' if href == active else ''
         s += '<a href="%s"%s>%s</a>' % (href, cls, name)
-    s += '<span class="spacer"></span><span class="badge dbg">调试模式 · 非比赛</span>'
+    official = (not OFFICIAL_BADGE_ONLY_RUN) or (active in ("/run", "完整调试"))
+    badge = ('<span class="badge ok">正式比赛 · ./is.sh web --arm</span>'
+             if official else '<span class="badge dbg">调试模式 · 非比赛</span>')
+    s += '<span class="spacer"></span>' + badge
     s += '<a href="/screen" target="_blank" style="margin-left:8px">大屏预览</a></div>'
     return s
 
@@ -174,6 +179,8 @@ poll(refresh,900);
 
 
 # ------------------------------------------------------------------ 完整调试
+_RUN_SCREEN_TITLE = "分拣大屏（与装置屏一致）" if SYNC_PHYSICAL_SCREEN_GRID else "分拣大屏（本页渲染）"
+
 _RUN_BODY = """
 <div class="row" style="align-items:center">
   <span id="state" class="stat idle">待机</span>
@@ -183,31 +190,145 @@ _RUN_BODY = """
   <span style="flex:1"></span>
   <button class="btn primary" id="bstart" onclick="start()">开始完整流程</button>
   <button class="btn warn" id="bstop" onclick="stop()">暂停 / 停止</button>
-  <button class="btn danger" onclick="estop()">急停</button>
+  <button class="btn info" id="brestart" onclick="restartRun()" title="清空缓存、槽位计数、分拣表、告警与大屏状态并立即开始新一轮分拣（无需重启 ./is.sh web --arm）">刷新重新开始</button>
+  <button class="btn danger" id="bestop" onclick="estop()">急停</button>
   <button class="btn ghost" id="bcheck" onclick="precheck()">刷新自检</button>
 </div>
-<div class="row"><span id="hint" class="muted">默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。</span></div>
+<div class="row"><span id="hint" class="muted">启动方式: ./is.sh web --arm（自动连接下位机与相机；本页即正式比赛执行界面）</span></div>
 <div class="grid2" style="margin-top:6px">
   <div class="card"><h3>相机画面 (实时识别叠加)</h3>
     <img id="cam" src="/stream" style="width:100%;border-radius:6px;border:1px solid #2a3444"></div>
-  <div class="card"><h3>大屏预览 (与装置屏一致)</h3>
-    <img id="scr" src="/screen.png" style="width:100%;border-radius:6px;border:1px solid #2a3444"></div>
+  <div class="card"><h3>""" + _RUN_SCREEN_TITLE + """</h3>
+    <div class="screen-box">
+      <div class="screen-hdr">
+        <span>智能分拣</span>
+        <span class="scr-meta"><span id="scrTotal">总计 0 件</span><span id="scrState" class="scr-state">待机</span></span>
+      </div>
+      <div id="scrGrid" class="screen-grid"></div>
+    </div></div>
   <div class="card"><h3>自检 <span id="checksum"></span></h3><table id="check"></table></div>
   <div class="card"><h3>本轮分拣</h3><table id="items"></table>
     <div id="slots" class="mono" style="margin-top:8px"></div><div id="warn" class="warn" style="margin-top:6px"></div></div>
 </div>
 <div class="card" style="margin-top:12px"><h3>当前目标 (调试)</h3><table id="targets"></table></div>
-<div class="card" style="margin-top:12px"><h3>流程 / 错误</h3><div class="log mono" id="log" style="height:260px"></div></div>
+<div class="card" style="margin-top:12px"><div class="card-hdr"><h3>流程 / 错误</h3>
+  <div class="log-tools">
+    <button class="btn sm ghost" id="btnCopyAll" onclick="copyAllLogs()">复制全部日志</button>
+    <button class="btn sm ghost" id="btnCopyErr" onclick="copyErrLogs()">仅复制错误 / 告警</button>
+    <button class="btn sm ghost" id="btnPauseLog" onclick="togglePauseLog()">暂停日志刷新</button>
+  </div></div>
+  <div class="log mono" id="log" style="height:260px"></div></div>
 """
 
 _RUN_JS = """
 async function start(){let d=await post('/api/run/start');toast(d.ok?'已开始完整流程':'无法开始: '+(d.error||''),d.ok);refresh()}
 async function stop(){let d=await post('/api/run/stop');toast(d.ok?'已请求停止':'停止失败',d.ok);refresh()}
+async function restartRun(){
+  if(!confirm('确认 6 个储物盒已清空、托盘已放好新一轮货物？将清零计数并立即开始分拣。'))return;
+  let b=$('brestart');b.disabled=true;
+  try{
+    let d=await post('/api/run/restart');
+    if(d.ok){logPaused=false;lastLogKey='';syncPauseBtn();toast('已清空缓存并立即开始新一轮分拣',true);}
+    else{toast(d.error||'重新开始失败',false);}
+  }finally{b.disabled=false;refresh();}
+}
 async function estop(){let d=await post('/api/run/estop');toast(d.ok?'已发送急停':'急停失败: '+(d.error||''),d.ok===true)}
 async function precheck(){let d=await post('/api/run/precheck');toast(d.ok?(d.precheck_summary||'自检完成'):('自检失败: '+(d.error||'')),d.ok);refresh()}
 const SN={standby:'待机',running:'运行中',finished:'已完成',error:'异常'};
-let lastScreen='';
-let autoChecked=false;
+let autoChecked=false,lastScrSig='',lastEvents=[],logPaused=false,lastLogKey='';
+function imgErr(el){el.style.display='none';if(el.nextElementSibling)el.nextElementSibling.style.display='inline';}
+function renderScreen(d){
+  let st=d.state||(d.running?'running':'standby');
+  $('scrTotal').innerText='总计 '+(d.total_done||0)+' 件';
+  $('scrState').innerText=SN[st]||st;
+  let slots=d.slots||{};
+  let imgs=d.slot_images||{};
+  let runId=d.run_id==null?0:d.run_id;
+  let activeSlot=0;
+  let items=d.items||[];
+  for(let i=items.length-1;i>=0;i--){
+    if(items[i]&&items[i].result=='ok'){
+      let sl=Number(items[i].slot);
+      if(sl>=1&&sl<=6){activeSlot=sl;break;}
+    }
+  }
+  let sig=JSON.stringify([runId,slots,imgs,activeSlot]);
+  if(sig===lastScrSig)return;
+  lastScrSig=sig;
+  let seqRow='<div class="scr-cell row-hdr">序号</div>';
+  let nameRow='<div class="scr-cell row-hdr">名称</div>';
+  let imgRow='<div class="scr-cell row-hdr">图片</div>';
+  let qtyRow='<div class="scr-cell row-hdr">数量</div>';
+  for(let s=1;s<=6;s++){
+    let k=String(s);
+    let info=slots[k];
+    let ac=(s===activeSlot)?' active-col':'';
+    seqRow+='<div class="scr-cell c-seq'+ac+'">'+(info?s:'-')+'</div>';
+    nameRow+='<div class="scr-cell c-name'+(info?'':' empty')+ac+'">'+esc(info&&info.label?info.label:'空')+'</div>';
+    let ver=imgs[k];
+    if(ver!==undefined&&ver!==null){
+      let url='/api/run/slot_image?slot='+s+'&v='+encodeURIComponent(runId+'-'+ver);
+      imgRow+='<div class="scr-cell c-img'+ac+'"><img src="'+url+'" alt="" onerror="imgErr(this)"><span class="no-img" style="display:none">无图</span></div>';
+    }else{
+      imgRow+='<div class="scr-cell c-img'+ac+'"><span class="no-img">无图</span></div>';
+    }
+    let cnt=info?Number(info.count||0):0;
+    qtyRow+='<div class="scr-cell c-qty'+(cnt>0?' has':'')+ac+'">'+cnt+'</div>';
+  }
+  $('scrGrid').innerHTML=seqRow+nameRow+imgRow+qtyRow;
+}
+function hasLogSelection(){
+  let sel=window.getSelection&&window.getSelection();
+  if(!sel||sel.isCollapsed||!sel.toString())return false;
+  let box=$('log');
+  if(!box)return false;
+  let a=sel.anchorNode,f=sel.focusNode;
+  return (a&&box.contains(a))||(f&&box.contains(f));
+}
+function formatEvents(list){
+  return (list||[]).map(e=>'['+Number(e.t||0).toFixed(1)+'] '+String(e.level||'info').toUpperCase()+' '+(e.msg||'')).join('\\n');
+}
+async function copyText(text,okMsg){
+  let ok=false;
+  if(navigator.clipboard&&window.isSecureContext){
+    try{await navigator.clipboard.writeText(text);ok=true;}catch(e){}
+  }
+  if(!ok){
+    try{
+      let ta=document.createElement('textarea');
+      ta.value=text;
+      ta.setAttribute('readonly','');
+      ta.style.position='fixed';
+      ta.style.left='-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      ok=document.execCommand('copy');
+      document.body.removeChild(ta);
+    }catch(e){ok=false;}
+  }
+  if(ok){toast(okMsg,true);}
+  else{toast('复制失败，请先点「暂停日志刷新」再手动拖选复制',false);}
+}
+function copyAllLogs(){
+  if(!lastEvents.length){toast('没有可复制的日志',false);return;}
+  copyText(formatEvents(lastEvents),'已复制全部日志');
+}
+function copyErrLogs(){
+  let errs=lastEvents.filter(e=>e.level=='error'||e.level=='warn');
+  if(!errs.length){toast('没有可复制的错误 / 告警',false);return;}
+  copyText(formatEvents(errs),'已复制错误 / 告警日志');
+}
+function syncPauseBtn(){
+  let b=$('btnPauseLog');
+  if(!b)return;
+  b.innerText=logPaused?'恢复日志刷新':'暂停日志刷新';
+  b.classList.toggle('active',logPaused);
+}
+function togglePauseLog(){
+  logPaused=!logPaused;
+  syncPauseBtn();
+  if(!logPaused){lastLogKey='';refresh();}
+}
 async function refresh(){
   let d=await J('/api/run/state');
   let st=d.state||(d.running?'running':'standby');
@@ -215,9 +336,17 @@ async function refresh(){
   $('state').className='stat '+(st=='running'?'ok':st=='error'?'bad':'idle');
   $('timer').innerText=Number(d.elapsed_s||0).toFixed(1)+'s';
   $('done').innerText=(d.total_done||0)+' 件';
-  $('runbadge').innerText=d.connected?(d.mock?'下位机: Mock 已连接':'下位机: 已连接'):'下位机: 未连接 (执行时自动 Mock)';
-  $('runbadge').className='badge '+(d.connected?'ok':'');
-  $('hint').innerText=d.hint||'默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。';
+  if(d.connected){
+    $('runbadge').innerText=d.mock?'下位机: Mock 已连接':'下位机: 已连接';
+    $('runbadge').className='badge ok';
+  }else if(d.allow_mock===false){
+    $('runbadge').innerText='下位机: 未连接';
+    $('runbadge').className='badge bad';
+  }else{
+    $('runbadge').innerText='下位机: 未连接 (执行时自动 Mock)';
+    $('runbadge').className='badge';
+  }
+  $('hint').innerText=d.hint||'启动方式: ./is.sh web --arm（自动连接下位机与相机；本页即正式比赛执行界面）';
   $('bstart').disabled=!!d.running;
   $('bstop').disabled=!d.running;
   $('checksum').innerHTML=d.precheck_summary?('<span class="'+(d.precheck_ok?'ok':'bad')+'">'+esc(d.precheck_summary)+'</span>'):'';
@@ -237,9 +366,16 @@ async function refresh(){
   $('targets').innerHTML='<tr><th>#</th><th>名称</th><th>置信</th><th>mm</th></tr>'+
     (ts.map(t=>'<tr><td>'+esc(t.id)+'</td><td>'+esc(t.label)+'</td><td>'+(t.conf||0).toFixed(2)+'</td><td>'+
       esc(t.x_mm)+','+esc(t.y_mm)+'</td></tr>').join('')||'<tr><td colspan=4 class="muted">(无)</td></tr>');
-  $('log').innerHTML=(d.events||[]).slice(-60).reverse().map(e=>'<div class="'+
-    (e.level=='error'?'bad':e.level=='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
-  let sk=d.screen_seq||'';if(sk!==lastScreen){lastScreen=sk;$('scr').src='/screen.png?'+Date.now();}
+  let evs=d.events||[];
+  lastEvents=evs;
+  let lastEv=evs.length?evs[evs.length-1]:null;
+  let logKey=evs.length+'|'+(lastEv?(lastEv.t+'|'+lastEv.msg):'');
+  if(!logPaused&&!hasLogSelection()&&logKey!==lastLogKey){
+    lastLogKey=logKey;
+    $('log').innerHTML=evs.slice(-60).reverse().map(e=>'<div class="'+
+      (e.level=='error'?'bad':e.level=='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
+  }
+  renderScreen(d);
   if(!autoChecked&&!pc.length&&!d.running){autoChecked=true;post('/api/run/precheck').then(()=>refresh());}
 }
 poll(refresh,900);

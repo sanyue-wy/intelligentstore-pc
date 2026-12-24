@@ -20,7 +20,7 @@
 | 成员 | 签名 | 返回 | 说明 |
 |---|---|---|---|
 | `LINKS` | `[("视觉调试","/"), ("流程调试","/flow"), ("通讯调试","/comm"), ("完整调试","/run"), ("设置","/settings")]` | 常量 | 顶部导航 |
-| `nav` | `nav(active: str) -> str` | HTML 片段 | `active` 为当前路径；附「调试模式 · 非比赛」徽标和 `/screen` 链接 |
+| `nav` | `nav(active: str) -> str` | HTML 片段 | `active` 为页面名称或路径；`OFFICIAL_BADGE_ONLY_RUN=True` 时仅 `/run` 显示「正式比赛 · ./is.sh web --arm」，其余页显示「调试模式 · 非比赛」；附 `/screen` 链接 |
 | `page` | `page(path: str)` | `Optional[str]` | 只认 `/comm`、`/flow`、`/run`、`/settings`，其余返回 `None` |
 
 `page()` 返回完整 HTML，引用 `/static/app.css` 与 `/static/common.js`。视觉页 `/` 的 HTML 不在 `pages.py`，在 `tools/vision_tool.py::HTML`。
@@ -51,19 +51,21 @@
 
 ### 1.4 `webui.flow_debug.FlowDebug`
 
-`FlowDebug(svc, client=None, target_to_dict=None, controller_timeout=8.0)`：`target_to_dict` 默认只输出 `label`；内部创建 `UI.planner.SorterPlanner`。
+`FlowDebug(svc, client=None, target_to_dict=None, controller_timeout=12.0, screen_client=None, allow_mock=True)`：`target_to_dict` 默认只输出 `label`；内部创建 `UI.planner.SorterPlanner`。`allow_mock=False`（`./is.sh web --arm` 且 `OFFICIAL_NO_MOCK=True`）时禁止自动退回 `MockSTM32`。
 
 | 方法 | 签名 | 返回 | 说明 |
 |---|---|---|---|
 | `scan` | `scan()` | `{"ok","targets","stat"}` | 调 `svc.scan()` |
 | `plan` | `plan()` | `{"ok","chosen","reason","slots","warnings"}` | `ok = chosen is not None` |
-| `exec_one` | `exec_one(body=None)` | 见 2.4 | 未连接时自动 `connect_mock()` |
+| `exec_one` | `exec_one(body=None)` | 见 2.4 | `allow_mock=True` 时未连接自动 `connect_mock()`；成功后记录 `slot_images[slot+1]`（单调递增 `ver`） |
 | `shake` | `shake()` | `{"ok"}` | 调 `CompetitionController.shake_tray()` |
-| `reset` | `reset()` | `{"ok": True}` | 重建 planner，清空 targets/events，停止完整流程 |
-| `start_full` | `start_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | 启动 `FlowFull` 守护线程，`max_items` 默认 `20` |
+| `reset` | `reset()` | `{"ok": True}` | 清空 planner/targets/scan_stat/items/total_done/elapsed_s/slot_images 并 `run_id += 1`，停止完整流程 |
+| `start_full` | `start_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | 续跑语义（保留 planner/items/total_done/elapsed_s/slot_images），`_start_lock` 防并发启动 `FlowFull`，`max_items` 为本次最多再分件数（默认 `20`） |
+| `restart_full` | `restart_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | `_restart_lock` 防重入，等待旧线程退出后清零本轮缓存（不断开 `client`、`svc`），`run_id += 1` 后调 `_start_full_locked` |
+| `get_slot_image` | `get_slot_image(slot: int)` | `Optional[bytes]` | 仅允许 `int` 且 `1 <= slot <= 6`，锁内取 `slot_images` 路径锁外读取 JPEG 字节 |
 | `stop_full` | `stop_full()` | `{"ok": True}` | 置停止标志 |
 | `running` | `running() -> bool` | `bool` | 完整流程线程存活 |
-| `snapshot` | `snapshot()` | 见 2.4 | 事件保留最近 80 条 |
+| `snapshot` | `snapshot()` | 见 2.4 | 事件保留最近 80 条；含 `slot_images`, `run_id`, `allow_mock` |
 
 ### 1.6 `webui.screen`
 
@@ -182,19 +184,21 @@ POST：
 
 `cmd` 允许值：`clear, estop, cancel, permit, grip_open, grip_close, z_up, z_down, tray_shake, tray_home, storage_step, storage_slot, poll, move`。`storage_step` 用 `ccw`（默认 `true`）；`storage_slot` 用 `slot`；`move` 用 `tid, x, y, timeout_ms`（默认 10000），发送前用 `vision.limits` 同一检查函数拦截越界。本地门禁拒绝时 `error` 返回具体原因；真正发出后未收到 ACK 时返回 `无响应`。
 
-### 2.6 完整调试（`/run`）
+### 2.6 正式比赛执行界面 / 完整调试（`/run`）
 
-页面布局与比赛执行页（`UI/run_page.py`）一致：状态/计时/完成件数、相机画面、大屏预览、自检、本轮分拣、流程/错误；另保留「当前目标 (调试)」和完整流程控制按钮。开始完整流程时自动刷新一次自检。
+`./is.sh web --arm` 启动后 `:8090/run` 作为正式比赛执行界面（`SYNC_PHYSICAL_SCREEN_GRID=False` 时仅本页右侧渲染 4 行 × 7 列大屏表格，物理屏 `:8756` 与 `/screen.png` 保持原逻辑）。状态/计时/完成件数、相机画面、4×7 分拣大屏、自检、本轮分拣、当前目标 (调试)、流程/错误日志（支持一键复制全部、仅复制错误/告警与暂停刷新）。
 
-| 方法 | 路径 | 请求 | 响应 |
+| 方法 | 路径 | 请求 | 响应 / 错误码 |
 |---|---|---|---|
-| GET | `/api/run/state` | — | `snapshot()` + `running`：`targets[], scan_stat, slots{}, warnings[], last_result, events[{t,level,msg}], connected, mock, running, state, hint, elapsed_s, total_done, items[{seq,label,conf,slot,result,elapsed_s,message}], precheck[], precheck_ok, precheck_summary, scan_n, screen_seq`（物理屏内容签名，变化即驱动大屏预览刷新） |
-| POST | `/api/run/start` | `{"max_items": int}`（默认 20） | `{"ok": true}`；已在运行或未连接为 `ok:false, error` |
-| POST | `/api/run/stop` | `{}` | `{"ok": true}` |
-| POST | `/api/run/precheck` | `{}` | `ok, precheck[], precheck_ok, precheck_summary` |
-| POST | `/api/run/estop` | `{}` | `{"ok": true}`；未连接 `{"ok": false, "error": "未连接"}` |
+| GET | `/api/run/state` | — | `200`: `snapshot()` + `running`：`targets[], scan_stat, slots{}, warnings[], last_result, events[{t,level,msg}], connected, mock, allow_mock, running, state, hint, elapsed_s, total_done, items[{seq,label,conf,slot,result,elapsed_s,message}], slot_images{"1": ver, ...}, run_id, precheck[], precheck_ok, precheck_summary, scan_n, screen_seq` |
+| GET | `/api/run/slot_image` | `?slot=1..6`（可选 `&v=RUNID-VER`） | `200` `image/jpeg`（附 `Cache-Control: no-store`）；参数非法、越界或无截图返回 `404` |
+| POST | `/api/run/start` | `{"max_items": int}`（默认 20，续跑语义下为本次最多再分件数） | `200`: `{"ok": true}`；已在运行或正式模式未连接为 `ok:false, error`；跨站 `403` |
+| POST | `/api/run/stop` | `{}` | `200`: `{"ok": true}`；跨站 `403` |
+| POST | `/api/run/restart` | `{"max_items": int}`（可选，默认 20） | `200`: `{"ok": true}`（等待旧线程退出并清空本轮缓存后立即重启，不断开 `client`/`svc`）；重入、未连接或旧线程超时未退出为 `ok:false, error`；跨站 `403` |
+| POST | `/api/run/precheck` | `{}` | `200`: `ok, precheck[], precheck_ok, precheck_summary`；跨站 `403` |
+| POST | `/api/run/estop` | `{}` | `200`: `{"ok": true}`；未连接 `{"ok": false, "error": "未连接"}`；跨站 `403` |
 
-注意：`/api/run`（无 `/state`）是视觉页的比赛报告查询；`/api/run/state` 是完整调试的状态。
+注意：`/api/run`（无 `/state`）是视觉页的比赛报告查询；`/api/run/state` 是 `/run` 的状态。
 
 ### 2.7 设置（`/settings`，精简模型切换）
 
