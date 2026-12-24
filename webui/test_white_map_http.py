@@ -197,11 +197,9 @@ class HTTPTests(unittest.TestCase):
             self.started.set()
             return self.server
         self.patches = [patch.object(tool, "_competition_running", return_value=False),
-                        patch.object(tool, "_web_token", return_value="white-map-test"),
                         patch.object(tool, "build_service", return_value=self.svc),
                         patch.object(tool, "ThreadingHTTPServer", side_effect=server_factory),
-                        patch("communication.create_comm_client", return_value=SimpleNamespace()),
-                        patch("webui.settings.SettingsDebug", return_value=SimpleNamespace())]
+                        patch("communication.create_comm_client", return_value=SimpleNamespace())]
         for p in self.patches:
             p.start()
         args = SimpleNamespace(force=True, no_auth=False, host="127.0.0.1", port=0, arm=False)
@@ -228,9 +226,8 @@ class HTTPTests(unittest.TestCase):
             p.stop()
         self.assertFalse(self.errors)
 
-    def req(self, path, body=None, auth=True, headers=None, data=None):
-        h = {"X-Token": "white-map-test"} if auth else {}
-        h.update(headers or {})
+    def req(self, path, body=None, headers=None, data=None):
+        h = dict(headers or {})
         if data is None and body is not None:
             data = json.dumps(body).encode()
         req = Request(self.url + path, data=data, headers=h, method="POST" if data is not None else "GET")
@@ -277,9 +274,7 @@ class HTTPTests(unittest.TestCase):
             code, _ = self.req("/api/preview-wb", {"red_gain": 2.1, "green_gain": 1.0, "blue_gain": 1.0})
             self.assertEqual(code, 400)
 
-    def test_auth_and_csrf_shared_guards(self):
-        self.assertEqual(self.req("/api/wb/map", auth=False)[0], 401)
-        self.assertEqual(self.req("/api/wb/map/build", {"empty_confirmed": True}, auth=False)[0], 401)
+    def test_cross_site_guard(self):
         self.assertEqual(self.req("/api/wb/map/config", {}, headers={"Origin": "https://evil.invalid"})[0], 403)
         self.assertEqual(self.req("/api/wb/map/config", {}, headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
         self.assertFalse(self.svc.calls)

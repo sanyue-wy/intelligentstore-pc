@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""网页服务公共基座: 口令校验、静态资源读取、JSON 助手。仅用标准库。"""
+"""网页服务公共基座: 静态资源读取、JSON 助手。仅用标准库。"""
 from __future__ import annotations
 
 import json
@@ -42,18 +42,6 @@ def guess_type(name: str) -> str:
             return ctype
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
-
-def token_ok(headers, token: str) -> bool:
-    """口令校验: 支持 X-Token 请求头或 is_token Cookie。token 为空表示免口令。"""
-    if not token:
-        return True
-    if headers.get("X-Token", "") == token:
-        return True
-    for part in (headers.get("Cookie") or "").split(";"):
-        k, _, v = part.strip().partition("=")
-        if k == "is_token" and v == token:
-            return True
-    return False
 
 
 def _sanitize(obj):

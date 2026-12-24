@@ -73,12 +73,6 @@ class StubApp:
 
 
 class WebuiTest(unittest.TestCase):
-    def test_token_ok(self):
-        self.assertTrue(base.token_ok({"X-Token": "abc"}, "abc"))
-        self.assertFalse(base.token_ok({}, "abc"))
-        self.assertTrue(base.token_ok({}, ""))
-        self.assertTrue(base.token_ok({"Cookie": "a=1; is_token=abc"}, "abc"))
-
     def test_static(self):
         self.assertIsNotNone(base.read_static("app.css"))
         self.assertIsNotNone(base.read_static("common.js"))

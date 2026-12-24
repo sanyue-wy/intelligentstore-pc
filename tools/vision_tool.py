@@ -2,7 +2,7 @@
 """
 视觉调试工具 (RDK X5 上直接运行, 无需显示器: 用笔记本浏览器打开网页即可)
 
-    python3 tools/vision_tool.py web                 # 网页调试台 http://127.0.0.1:8090
+    python3 tools/vision_tool.py web                 # 网页调试台 http://<板子IP>:8090
     python3 tools/vision_tool.py check               # 自检 + 实拍 3 次 scan, 打印每件结果
     python3 tools/vision_tool.py check --images DIR  # 对图片目录逐张识别 (PC/板子都可), 标注图存 /tmp/vision_check
     python3 tools/vision_tool.py capture --out dataset/raw --interval 1   # 采集训练/校准图片
@@ -31,7 +31,6 @@ import argparse
 import glob
 import json
 import os
-import secrets
 import sys
 import threading
 import time
@@ -225,44 +224,13 @@ def cmd_regress(args):
 
 
 # ============================================================================== web
-TOKEN_FILE = os.path.join(ROOT, "tools", ".web_token")
 MAX_JSON_BODY = 64 * 1024
-MAX_LOGIN_BODY = 4096
 
 
 class _RequestBodyError(ValueError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
-
-
-def _web_token(args) -> str:
-    """优先使用服务环境口令，其次使用仅操作员可读的本机文件。"""
-    if getattr(args, "no_auth", False):
-        return ""
-    t = os.environ.get("IS_WEB_TOKEN", "").strip()
-    if t:
-        return t
-    try:
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            if os.name == "posix" and os.fstat(f.fileno()).st_mode & 0o077:
-                raise PermissionError("口令文件权限应为 0600")
-            t = f.read().strip()
-    except FileNotFoundError:
-        t = secrets.token_urlsafe(32)
-        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(t + "\n")
-    if not t:
-        raise ValueError("口令文件为空")
-    return t
-
-
-LOGIN_HTML = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
-<title>视觉调试台 - 口令</title><body style="font-family:sans-serif;margin:3em">
-<h3>视觉调试台</h3><p>通过受控板端终端读取 tools/.web_token，或向部署操作员获取已配置的口令。</p>
-<form method="post" action="/login">
-<label>口令 <input name="token" type="password" autofocus required></label> <button>进入</button></form>"""
 
 
 HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>智能分拣调试台 · 视觉</title><link rel="stylesheet" href="/static/app.css">
@@ -274,7 +242,7 @@ pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:a
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
 .wbmap-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.wbmap-grid label{display:flex;align-items:center;justify-content:space-between;gap:4px}.wbmap-grid input{width:70px;min-width:0}#wbmap summary{cursor:pointer;padding:6px 0}#wbmap button:disabled{opacity:.5;cursor:wait}#wbmap input:focus-visible,#wbmap button:focus-visible{outline:2px solid #fa4;outline-offset:2px}@media(max-width:650px){.wbmap-grid{grid-template-columns:1fr}}
 input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
-<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
+<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen.png" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
 <div><label><input type="checkbox" id="rejectv" disabled onchange="diagset()"> 显示过滤前</label>
@@ -591,13 +559,6 @@ def cmd_web(args):
         print("比赛程序正在运行 (比赛模式下不允许网页调试台, 避免遥控嫌疑, 也会抢相机/串口)。\n"
               "需要调试请先在执行页停止或 ./is.sh race off; 强制启动加 --force")
         sys.exit(2)
-    if args.no_auth and args.host != "127.0.0.1":
-        raise SystemExit("--no-auth 仅允许监听 127.0.0.1")
-    try:
-        token = _web_token(args)
-    except (OSError, ValueError):
-        raise SystemExit("无法加载或创建调试台口令，请检查 tools/.web_token 与其权限 (0600)") from None
-    session = secrets.token_urlsafe(32) if token else ""
     svc = build_service(args, continuous=True)
     calib_pts = []
     color_samples = []
@@ -621,12 +582,10 @@ def cmd_web(args):
     _wpages = None
     _webui_comm = None
     _webui_flow = None
-    _webui_settings = None
     try:
         from webui import pages as _wpages
         from webui.comm_debug import CommDebug
         from webui.flow_debug import FlowDebug
-        from webui.settings import SettingsDebug
         from communication import create_comm_client as _mk_client
         try:
             # 同一串口只能有一个读取者: 若 --arm 已连接下位机则复用同一 client,
@@ -646,8 +605,7 @@ def cmd_web(args):
             _screen_client = None
         _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d,
                                 screen_client=_screen_client)
-        _webui_settings = SettingsDebug()
-        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程 / 设置")
+        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程")
     except Exception as e:
         log.warning("调试台附加章节不可用: %s", e)
 
@@ -1339,18 +1297,6 @@ def cmd_web(args):
         shutil.copy(src, os.path.join(hard, base + ".jpg"))
         return {"ok": True, "path": os.path.join(args.regress_dir, base + ".jpg")}
 
-    def _settings_reply(handler, fn):
-        try:
-            if handler.command == 'POST':
-                _webui_settings._require_write()
-            handler._json(fn())
-        except _RequestBodyError:
-            raise
-        except (ValueError, KeyError, TypeError) as e:
-            handler._json({"ok": False, "error": "参数错误: %s" % e}, 400)
-        except Exception as e:
-            handler._json({"ok": False, "error": str(e)}, getattr(e, "code", 500))
-
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1397,39 +1343,21 @@ def cmd_web(args):
                 raise _RequestBodyError(400, "请求体必须是 JSON 对象")
             return body
 
-        def _authed(self) -> bool:
-            if not token or secrets.compare_digest(self.headers.get("X-Token", "").encode(), token.encode()):
+        def _same_origin_ok(self) -> bool:
+            if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                return False
+            origin = self.headers.get("Origin")
+            if origin is None:
                 return True
-            for part in (self.headers.get("Cookie") or "").split(";"):
-                k, _, v = part.strip().partition("=")
-                if k == "is_session" and secrets.compare_digest(v.encode(), session.encode()):
-                    return True
-            return False
+            parsed = urlparse(origin)
+            host = self.headers.get("Host", "").strip().lower()
+            return parsed.scheme in ("http", "https") and parsed.netloc.lower() == host
 
-        def _login(self):
-            if self.headers.get_content_type() != "application/x-www-form-urlencoded":
-                raise _RequestBodyError(415, "请使用登录表单")
-            body = parse_qs(self._read_body(MAX_LOGIN_BODY).decode("utf-8"))
-            if not secrets.compare_digest(body.get("token", [""])[0].encode(), token.encode()):
-                self.send_error(401, "Invalid credentials")
-                return
-            self.send_response(303)
-            self.send_header("Set-Cookie", f"is_session={session}; Path=/; HttpOnly; SameSite=Strict")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Location", "/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-        def _guard(self, fn, *, login=False):
+        def _guard(self, fn):
             try:
-                if login and token:
-                    self._login()
-                    return
-                if not self._authed():
-                    if self.command == "GET" and urlparse(self.path).path == "/":
-                        self._send(LOGIN_HTML.encode(), "text/html; charset=utf-8", 401)
-                    else:
-                        self._json({"ok": False, "error": "需要口令 (先打开首页输入)"}, 401)
+                if self.command == "POST" and not self._same_origin_ok():
+                    self._json({"ok": False, "error": "拒绝跨站请求，请在调试台原页面操作",
+                                "reason": "拒绝跨站请求，请在调试台原页面操作"}, 403)
                     return
                 fn()
             except (BrokenPipeError, ConnectionResetError):
@@ -1454,7 +1382,7 @@ def cmd_web(args):
             self._guard(self._get)
 
         def do_POST(self):
-            self._guard(self._post, login=self.path == "/login")
+            self._guard(self._post)
 
         def _get(self):
             u = urlparse(self.path)
@@ -1462,7 +1390,7 @@ def cmd_web(args):
             if u.path == "/":
                 self._send(HTML.encode(), "text/html; charset=utf-8")
             elif u.path.startswith("/doc/"):
-                # 文档只读: 仅 ROOT 与 ROOT/docs 下的 .pdf, 避免暴露 .web_token 等文件
+                # 文档只读: 仅 ROOT 与 ROOT/docs 下的 .pdf, 避免暴露其他敏感文件
                 name = os.path.basename(unquote(u.path[len("/doc/"):]))
                 if not name.lower().endswith(".pdf"):
                     self._json({"ok": False, "error": "只允许 .pdf"}, 404)
@@ -1620,28 +1548,6 @@ def cmd_web(args):
                 d = _webui_flow.snapshot()
                 d["running"] = _webui_flow.running()
                 self._json(d)
-            elif _wpages is not None and u.path == "/settings":
-                h = _wpages.page("/settings")
-                if h:
-                    self._send(h.encode(), "text/html; charset=utf-8")
-                else:
-                    self.send_error(404)
-            elif _webui_settings is not None and u.path == '/api/settings/candidates':
-                _settings_reply(self, _webui_settings.candidates)
-            elif _webui_settings is not None and u.path == '/api/settings/candidate/classes':
-                _settings_reply(self, lambda: _webui_settings.candidate_classes(q.get('id')))
-            elif _webui_settings is not None and u.path == '/api/settings/dataset':
-                _settings_reply(self, _webui_settings.dataset)
-            elif _webui_settings is not None and u.path == '/api/settings/backups':
-                _settings_reply(self, _webui_settings.backups)
-            elif _webui_settings is not None and u.path == "/api/settings/remote":
-                _settings_reply(self, _webui_settings.remote_info)
-            elif _webui_settings is not None and u.path == "/api/settings/model/staged":
-                _settings_reply(self, _webui_settings.staged)
-            elif _webui_settings is not None and u.path == "/api/settings/model/current":
-                _settings_reply(self, _webui_settings.current)
-            elif _webui_settings is not None and u.path == "/api/settings/convert/state":
-                _settings_reply(self, lambda: _webui_settings.state(q.get("job_id", ""), q.get("since", 0)))
             else:
                 self.send_error(404)
 
@@ -1684,13 +1590,6 @@ def cmd_web(args):
             elif u == "/api/wb":
                 self._json(wb_set(self._body()))
             elif u in ("/api/wb/map/config", "/api/wb/map/build", "/api/wb/map/load"):
-                origin = self.headers.get("Origin")
-                host = self.headers.get("Host", "")
-                if (self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site" or
-                        (origin is not None and (urlparse(origin).scheme not in ("http", "https") or
-                                                 urlparse(origin).netloc != host))):
-                    self._json({"ok": False, "reason": "拒绝跨站地图操作，请在调试台原页面操作"}, 403)
-                    return
                 result, code = white_map_http.post(u.rsplit("/", 1)[-1], self._body())
                 self._json(result, code)
             elif u == "/api/color/add":
@@ -1796,56 +1695,12 @@ def cmd_web(args):
                 c = _webui_flow.client
                 self._json({"ok": bool(c and getattr(c, "is_connected", False) and c.send_estop())}
                            if (c and getattr(c, "is_connected", False)) else {"ok": False, "error": "未连接"})
-            elif _webui_settings is not None and u == '/api/settings/candidate/import':
-                _settings_reply(self, lambda: _webui_settings.import_candidate(self.headers, self.rfile))
-            elif _webui_settings is not None and u == '/api/settings/candidate/classes':
-                cid = parse_qs(urlparse(self.path).query).get('id', [''])[0]
-                _settings_reply(self, lambda: _webui_settings.save_candidate_classes(cid, self._body()))
-            elif _webui_settings is not None and u == '/api/settings/candidate/approve':
-                _settings_reply(self, lambda: _webui_settings.approve(self._body()))
-            elif _webui_settings is not None and u == '/api/settings/dataset/preview':
-                def preview_dataset():
-                    body = self._body()
-                    return _webui_settings.preview_dataset(body.get('recording'), svc, body.get('id'))
-                _settings_reply(self, preview_dataset)
-            elif _webui_settings is not None and u == '/api/settings/dataset/save':
-                _settings_reply(self, lambda: _webui_settings.save_dataset(self._body()))
-            elif _webui_settings is not None and u == '/api/settings/candidate/validate':
-                def validate_candidate():
-                    body = self._body()
-                    return _webui_settings.validate(body.get('id'), body.get('force', False))
-                _settings_reply(self, validate_candidate)
-            elif _webui_settings is not None and u == '/api/settings/candidate/promote':
-                _settings_reply(self, lambda: _webui_settings.promote(self._body().get('id')))
-            elif _webui_settings is not None and u == '/api/settings/candidate/delete':
-                _settings_reply(self, lambda: _webui_settings.delete_candidate(self._body().get('id')))
-            elif _webui_settings is not None and u == '/api/settings/rollback':
-                _settings_reply(self, lambda: _webui_settings.rollback(self._body().get('backup_id')))
-            elif _webui_settings is not None and u == "/api/settings/remote":
-                _settings_reply(self, lambda: _webui_settings.save_remote(self._body()))
-            elif _webui_settings is not None and u == "/api/settings/remote/key":
-                _settings_reply(self, _webui_settings.make_key)
-            elif _webui_settings is not None and u == "/api/settings/remote/probe":
-                _settings_reply(self, _webui_settings.probe)
-            elif _webui_settings is not None and u == "/api/settings/remote/install":
-                _settings_reply(self, _webui_settings.install)
-            elif _webui_settings is not None and u == "/api/settings/model/upload":
-                _settings_reply(self, lambda: _webui_settings.upload(self.headers, self.rfile))
-            elif _webui_settings is not None and u == "/api/settings/model/delete":
-                _settings_reply(self, lambda: _webui_settings.delete_staged(self._body()))
-            elif _webui_settings is not None and u == "/api/settings/convert/start":
-                _settings_reply(self, lambda: _webui_settings.start_convert(self._body()))
-            elif _webui_settings is not None and u == "/api/settings/convert/cancel":
-                _settings_reply(self, lambda: _webui_settings.cancel(self._body().get("job_id", "")))
             else:
                 self.send_error(404)
 
     srv = ThreadingHTTPServer((args.host, args.port), H)
     log.info("网页调试台监听 %s:%d (Ctrl+C 退出)", args.host, args.port)
-    if token:
-        log.info("在登录页输入口令。请通过受控本机渠道获取口令。")
-    else:
-        log.warning("网页调试台使用回环免口令模式 (--no-auth)")
+    log.warning("网页调试台无口令，仅限调试网络使用")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -1914,9 +1769,9 @@ def main():
         p.add_argument("--backend", default="", help="yolo|hsv_color")
         if name == "web":
             p.add_argument("--port", type=int, default=8090)
-            p.add_argument("--host", default=os.environ.get("IS_WEB_HOST") or "127.0.0.1",
-                           help="监听地址 (默认 127.0.0.1)，远程调试时可显式配置可信网卡地址")
-            p.add_argument("--no-auth", action="store_true", help="关闭网页口令 (仅限 127.0.0.1)")
+            p.add_argument("--host", default=os.environ.get("IS_WEB_HOST") or "0.0.0.0",
+                           help="监听地址 (默认 0.0.0.0)，仅限可信调试网络")
+            p.add_argument("--no-auth", action="store_true", help="已废弃，无作用")
             p.add_argument("--arm", action="store_true", help="连接下位机, 标定时自动读取机械臂坐标")
             p.add_argument("--snap-dir", default="tools/calib_images")
             p.add_argument("--cam-height", type=float, default=0, help="镜头到托盘面高度 mm (视差校正)")
