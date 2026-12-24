@@ -47,7 +47,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Optional, Protocol, Tuple, runtime_checkable
 
-from MessegeCenter.topics import VisionTarget
+from vision.interfaces import VisionTarget
 
 #: 储物盒数量 (赛规)
 NUM_SLOTS = 6

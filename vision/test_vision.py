@@ -5,7 +5,6 @@
 import unittest
 import time
 import numpy as np
-from MessegeCenter import MessageBus
 from vision.calibration import CoordinateCalibrator
 from vision.cameras import SyntheticCamera
 from vision.detector import WorkpieceDetector
@@ -55,8 +54,7 @@ class TestVision(unittest.TestCase):
         cam.close()
 
     def test_vision_service(self):
-        bus = MessageBus()
-        service = VisionService(bus)
+        service = VisionService()
         # SyntheticCamera 只有白色托盘；隔离现场黑线定位配置，避免现场
         # 参数变化决定该单元测试是否通过。
         service.calibrator.configure_tray({
@@ -119,8 +117,7 @@ class TestVisionRobustness(unittest.TestCase):
         self.assertEqual(len(frames), 3)
 
     def test_fresh_frames_are_new(self):
-        bus = MessageBus()
-        s = VisionService(bus, continuous_detect=False)
+        s = VisionService(continuous_detect=False)
         s.set_camera_source(use_synthetic=True)
         s.start()
         a = s.get_fresh_frames(2, 2.0)
@@ -128,7 +125,7 @@ class TestVisionRobustness(unittest.TestCase):
         self.assertEqual(len(a), 2)
 
     def test_scan_never_raises_without_camera(self):
-        s = VisionService(MessageBus(), continuous_detect=False)
+        s = VisionService(continuous_detect=False)
         self.assertEqual(s.scan(), ([], None))
 
     def test_scan_synthetic_yolo_fallback(self):
@@ -136,7 +133,7 @@ class TestVisionRobustness(unittest.TestCase):
         from vision import create_vision_service
         os.environ["IS_YOLO_MODEL"] = "/nonexistent.onnx"
         try:
-            s = create_vision_service(MessageBus(), backend="yolo", continuous_detect=False)
+            s = create_vision_service(backend="yolo", continuous_detect=False)
             s.set_camera_source(use_synthetic=True)
             s.start()
             ts, ref = s.scan(3)
@@ -428,7 +425,7 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(det._vote_color(img, 0, 0, 40, 40, None), "unknown")
 
     def test_tray_event_not_permanent(self):
-        svc = VisionService(bus=MessageBus(self_dispatch=True), continuous_detect=False)
+        svc = VisionService(continuous_detect=False)
         svc._tray_event = (time.time() - 100, "托盘/相机位置变化 12.3 px, 已重新锁定")
         rep = svc.self_check(log=False)
         self.assertFalse(any("位置变化" in p for p in rep["problems"]))
@@ -511,7 +508,7 @@ class TestPoseValidation(unittest.TestCase):
         self.assertTrue(np.isfinite(x) and np.isfinite(y))
 
     def test_self_check_missing_ref_points_is_actionable(self):
-        svc = VisionService(MessageBus())
+        svc = VisionService()
         svc.calibrator = CoordinateCalibrator(self._cfg(115.0))
         rep = svc.self_check(log=False)
         txt = " ".join(rep["problems"])
@@ -624,7 +621,7 @@ class TestColorArbitration(unittest.TestCase):
         cfg = load_vision_config(cfg_path)
         det = YoloWorkpieceDetector(engine=self._StubEngine(names),
                                     meta_path=meta_path, config=cfg)
-        svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
+        svc = VisionService(detector_factory=lambda cal: det,
                             continuous_detect=False, config=cfg)
         # A3 (svc-gate) 起把"比赛模式启动前的现场门禁"加进了 VisionService.start(): 锁文件存在且
         # 有 fail 级门禁时抛异常拒启动。本机测试环境没有现场标定/成像锁定, 而这里要测的是
@@ -944,7 +941,7 @@ class TestInfoAndQr(unittest.TestCase):
         cfg = load_vision_config(cfg_path)
         det = YoloWorkpieceDetector(engine=self._StubEngine(self.NAMES),
                                     meta_path=meta_path, config=cfg)
-        svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
+        svc = VisionService(detector_factory=lambda cal: det,
                             continuous_detect=False, config=cfg)
         svc.start()
         self.addCleanup(svc.stop)
@@ -1446,7 +1443,7 @@ class TestTrayWhiteBalance(unittest.TestCase):
         det = YoloWorkpieceDetector(CoordinateCalibrator(config_path=calib_path),
                                     engine=self._StubEngine(self.NAMES),
                                     meta_path=meta_path, config=cfg)
-        svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
+        svc = VisionService(detector_factory=lambda cal: det,
                             continuous_detect=False, config=cfg)
         svc.start()
         self.addCleanup(svc.stop)
@@ -1655,8 +1652,7 @@ class TestConflictReport(unittest.TestCase):
 
         tmp = tempfile.mkdtemp(prefix="a11_report_")
         self.addCleanup(shutil.rmtree, tmp, True)
-        with unittest.mock.patch("UI.run_report._race_bus", lambda: None):
-            return RunReport(base=tmp)
+        return RunReport(base=tmp)
 
     @staticmethod
     def _img():
@@ -2073,7 +2069,6 @@ class TestTrayInferMask(unittest.TestCase):
     def _service(self, boxes, detect=None):
         import cv2
         import os
-        from MessegeCenter import MessageBus
         from vision.yolo_detector import YoloWorkpieceDetector
         from vision.service import VisionService
         d = self._tmpdir()
@@ -2084,7 +2079,7 @@ class TestTrayInferMask(unittest.TestCase):
         det = YoloWorkpieceDetector(calibrator=self._calib(), engine=eng,
                                     meta_path=self._meta(), config=cfg)
         det.set_infer_mask_poly(self.POLY)
-        svc = VisionService(MessageBus(), detector_factory=lambda cal: det,
+        svc = VisionService(detector_factory=lambda cal: det,
                             continuous_detect=False, config=cfg)
         svc.calibrator = self._calib()      # 不让真实 calib_config 的托盘 ROI 混进来
         svc.start()

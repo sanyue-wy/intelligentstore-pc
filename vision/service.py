@@ -3,7 +3,7 @@
 
 线程结构:
     VisionGrabber  (cameras/grabber.py)  持续取图, 只保留最新帧, 掉线自动重连
-    VisionWorker   (本文件)              预览识别 (continuous_detect=True 时) + 1Hz 心跳
+    VisionWorker   (本文件)              预览识别 (continuous_detect=True 时)
     scan()         调用方线程            按需多帧融合识别 (比赛流程唯一识别入口)
 
 推理互斥: BPU 模型句柄非线程安全, 预览识别与 scan() 共用一把锁;
@@ -32,11 +32,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from MessegeCenter.bus import MessageBus, get_message_bus
-from MessegeCenter.topics import (
-    TOPIC_MONITOR_HEARTBEAT, TOPIC_VISION_TARGET, ModuleHeartbeat, VisionTarget,
-)
-
 from .calibration import CoordinateCalibrator
 from .cameras import FrameGrabber, PhysicalCamera, apply_controls, create_camera
 from .config import (
@@ -45,7 +40,7 @@ from .config import (
 from .detector import WorkpieceDetector
 from .white_reference import DEFAULT_SETTINGS, WhiteReferenceMap, validate_settings
 from .interfaces import (
-    VisionBackend, VisionCapabilities, VisionServiceBase, register_vision_backend,
+    VisionBackend, VisionCapabilities, VisionServiceBase, VisionTarget, register_vision_backend,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,11 +57,9 @@ class VisionService(VisionServiceBase):
     PICK_PROOF_MAX_AGE_S = 2.0
     TRAY_EVENT_HOLD_S = 30.0   # 托盘位移事件在自检里保留的秒数
 
-    def __init__(self, bus: Optional[MessageBus] = None, detector_factory=None,
+    def __init__(self, *, detector_factory=None,
                  continuous_detect: bool = True, config: Optional[VisionConfig] = None):
-        bus = bus or get_message_bus()
-        super().__init__(bus=bus)
-        self.bus = bus
+        super().__init__()
         self.cfg = config or load_vision_config()
         self.calibrator = CoordinateCalibrator()
         self._pick_issuer = uuid.uuid4().hex
@@ -713,7 +706,6 @@ class VisionService(VisionServiceBase):
         """
         取 n 帧新图做多帧融合识别。永不抛异常; 相机无图时返回 ([], None)。
         返回/预览包含 auto_pick_allowed=False 的待确认候选；调用方不得自动抓取它们。
-        只有可动作且通过限位检查的目标发布到 TOPIC_VISION_TARGET。
         """
         sc = self.cfg.scan
         n = int(n_frames or sc.get("frames", 5))
@@ -787,12 +779,6 @@ class VisionService(VisionServiceBase):
         logger.info("scan: %d 帧 -> %d 件 (取图 %.0f ms, 识别 %.0f ms) %s",
                     len(frames), len(kept), (t1 - t0) * 1e3, (t2 - t1) * 1e3,
                     self.last_scan["rejected"] or "")
-        try:
-            if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
-                kept = [t for t in kept if self.validate_auto_pick(t)[0]]
-            self.bus.publish(TOPIC_VISION_TARGET, list(kept), sender="vision")
-        except Exception:
-            pass
         self._enqueue_record(ref, ann, visible)
         return visible, ref
 
@@ -1083,7 +1069,6 @@ class VisionService(VisionServiceBase):
     def _worker_loop(self):
         seq = 0
         n_win, t_win = 0, time.time()
-        last_hb = 0.0
         checked = False
         while not self._stop.is_set():
             g = self._grabber
@@ -1115,20 +1100,9 @@ class VisionService(VisionServiceBase):
                     with self._lock:
                         self._latest_targets, self._latest_annotated = targets, ann
                     n_win += 1
-                    actionable = [t for t in targets if getattr(t, "auto_pick_allowed", True)]
-                    if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
-                        actionable = [t for t in actionable if self.validate_auto_pick(t)[0]]
-                    if actionable:
-                        try:
-                            self.bus.publish(TOPIC_VISION_TARGET, actionable[0], sender="vision")
-                        except Exception:
-                            pass
             if now - t_win >= 1.0:
                 self._fps = n_win / (now - t_win)
                 n_win, t_win = 0, now
-            if now - last_hb >= 1.0:
-                last_hb = now
-                self._heartbeat()
 
     def _update_tray(self, frames, force: bool = True, *, packets=(), grabber=None,
                      scan_epoch=None):
@@ -1211,23 +1185,6 @@ class VisionService(VisionServiceBase):
             poly = []
         det.set_infer_mask_poly(poly)
 
-    def _heartbeat(self):
-        g = self._grabber
-        ok = bool(g and g.connected)
-        try:
-            with self._lock:
-                n = len(self._latest_targets)
-            self.bus.publish(
-                TOPIC_MONITOR_HEARTBEAT,
-                ModuleHeartbeat(module_name="vision", status="OK" if ok else "ERROR", fps=self.fps,
-                                details={"target_count": n, "camera_fps": round(g.fps, 1) if g else 0.0,
-                                         "camera": self._cam_cfg.get("type"),
-                                         "reconnects": g.reconnects if g else 0,
-                                         "last_error": (g.last_error if g else "") or ""}),
-                sender="vision")
-        except Exception:
-            pass
-
     # ------------------------------------------------------------------ 记录
     @property
     def record_dir(self) -> str:
@@ -1285,12 +1242,12 @@ def _yolo_detector(calibrator, config=None, meta_path=None):
     return YoloWorkpieceDetector(calibrator, config=config, meta_path=meta_path)
 
 
-def _yolo_service(bus=None, **kw):
-    return VisionService(bus, detector_factory=_yolo_detector, **kw)
+def _yolo_service(**kw):
+    return VisionService(detector_factory=_yolo_detector, **kw)
 
 
-def _hsv_service(bus=None, **kw):
-    return VisionService(bus, **kw)
+def _hsv_service(**kw):
+    return VisionService(**kw)
 
 
 register_vision_backend(VisionBackend(

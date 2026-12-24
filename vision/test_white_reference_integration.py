@@ -107,14 +107,13 @@ class TestWhiteReferenceIntegration(unittest.TestCase):
         detector._wb_info = {"reason": "test", "pixels": 1000}
         self.detector = detector
         with patch("vision.service.CoordinateCalibrator", return_value=self.cal):
-            self.service = VisionService(bus=Mock(), detector_factory=lambda cal: detector,
+            self.service = VisionService(detector_factory=lambda cal: detector,
                                          continuous_detect=False, config=self.cfg)
         ramp = np.linspace(170, 225, 200).astype(np.uint8)
         self.frame = np.repeat(np.tile(ramp, (200, 1))[:, :, None], 3, axis=2)
         self.service._grabber = FakeGrabber(self.frame, self.service)
         self.service._white_camera_opened(self.service.camera, self.service._cam_cfg)
         self.service.scan = Mock(side_effect=AssertionError("building must not call scan"))
-        self.service.bus.publish = Mock()
 
     def build(self):
         return self.service.white_map_build({"empty_confirmed": True})
@@ -181,7 +180,6 @@ class TestWhiteReferenceIntegration(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.service._white_path()))
         self.assertFalse(self.service._detect_lock.locked())
         self.service.scan.assert_not_called()
-        self.service.bus.publish.assert_not_called()
         saved_id = self.service._white_map.summary()["id"]
         self.service._white_map = None
         loaded = self.service.white_map_load()

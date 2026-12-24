@@ -12,9 +12,6 @@ report.json:
      "category_core_counts": {"形状|颜色|": 件数, ...},
      "color_conflict": {"by_detection": {...}, "by_piece": {...}}}   # A1.1 按类冲突率双口径
 网页调试台「复盘」页直接浏览; 识别错的那张一键归档到回归集 (dataset/regression)。
-
-同时把每轮状态/每件结果/事件旁路发布到消息总线 race/* (信息处理中心 RaceLedger 按赛规校验,
-结果写进 report.json 的 "ledger"); 总线出任何问题都不影响比赛流程。
 """
 
 from __future__ import annotations
@@ -29,20 +26,6 @@ from typing import Any, Dict, List, Optional
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS_DIR = os.environ.get("IS_RUNS_DIR") or os.path.join(ROOT, "records", "runs")
 KEEP_RUNS = int(os.environ.get("IS_RUNS_KEEP", 30))
-
-_race = {"bus": None, "ledger": None}
-
-
-def _race_bus():
-    """全局总线 + 信息处理中心账本 (首次调用时启动); 不可用返回 None。"""
-    if _race["bus"] is None:
-        try:
-            from MessegeCenter import get_message_bus, RaceLedger
-            _race["bus"] = get_message_bus()
-            _race["ledger"] = RaceLedger(_race["bus"]).start()
-        except Exception:
-            _race["bus"] = False
-    return _race["bus"] or None
 
 
 class RunReport:
@@ -67,11 +50,6 @@ class RunReport:
             self._prune(base)
         except OSError:
             self.dir = ""
-        bus = _race_bus()
-        if bus:
-            from MessegeCenter.race import publish_state
-            publish_state(bus, "running", run_id=os.path.basename(self.dir) if self.dir else "",
-                          expected_total=int(os.environ.get("EXPECTED_TOTAL", 0) or 0))
 
     @property
     def items(self) -> List[dict]:
@@ -81,10 +59,6 @@ class RunReport:
         with self._lock:
             self.data["events"].append({"t": round(time.time() - self.t0, 2), "level": level, "msg": msg})
         self.save()
-        bus = _race_bus()
-        if bus:
-            from MessegeCenter.race import publish_event
-            publish_event(bus, msg, level)
 
     def warn_once(self, msg: str) -> None:
         if msg not in self.data["warnings"]:
@@ -107,14 +81,6 @@ class RunReport:
             # A1.1 口径②: 每件成功入盒时, 用「被抓走前最后一次 scan」的 diagnostics 记一次
             self._note_piece(kw)
         self.save()
-        bus = _race_bus()
-        if bus:
-            from MessegeCenter.race import publish_item
-            publish_item(bus, seq=kw.get("seq"), label=kw.get("label", ""), category=kw.get("category", ""),
-                         slot=int(kw.get("slot") or 0), result=kw.get("result", ""),
-                         total=int(kw.get("seq") or 0) if kw.get("result") == "ok" else 0,
-                         image=shot or "", conf=float(kw.get("conf") or 0), x_mm=float(kw.get("x_mm") or 0),
-                         y_mm=float(kw.get("y_mm") or 0), elapsed_s=float(kw.get("elapsed_s") or 0))
         return kw
 
     def save_scan_image(self, ann, idx: int, raw=None, targets=None) -> str:
@@ -266,22 +232,6 @@ class RunReport:
         self.data["category_core_counts"] = self.category_core_counts()
         # A1.1: 按类颜色冲突率, 双口径 (① 检测次数 / ② 成功入盒件数)
         self.data["color_conflict"] = self.color_conflict_report()
-        bus = _race_bus()
-        if bus:
-            from MessegeCenter.race import publish_state
-            publish_state(bus, "finished", result=result, total_done=total_done)
-            try:
-                bus.flush(1.0)
-                snap = _race["ledger"].snapshot()
-                self.data["ledger"] = {"total_done": snap.total_done, "attempts": snap.attempts,
-                                       "failures": snap.failures,
-                                       "rules": [{"code": r.code, "level": r.level, "msg": r.message}
-                                                 for r in snap.rules]}
-                for r in snap.rules:
-                    if r.level == "error" and r.message not in self.data["warnings"]:
-                        self.data["warnings"].append(r.message)
-            except Exception:
-                pass
         self.save()
 
     def save(self) -> None:

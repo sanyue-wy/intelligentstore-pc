@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-from MessegeCenter.topics import VisionTarget
+from vision.interfaces import VisionTarget
 from types import SimpleNamespace
 from unittest.mock import patch
 

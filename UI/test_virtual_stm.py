@@ -66,7 +66,7 @@ class TestVirtualPickGate(unittest.TestCase):
             self.assertIs(flow._pick_authority(), svc)
 
     def test_real_client_pending_target_never_reaches_controller(self):
-        from MessegeCenter.topics import VisionTarget
+        from vision.interfaces import VisionTarget
 
         target = VisionTarget(category="cube|red|", label="red", confidence=0.95,
                               x_mm=10.0, y_mm=20.0)

@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from MessegeCenter.topics import VisionTarget
+from .interfaces import VisionTarget
 from .detector import WorkpieceDetector
 from .interfaces import Detection, InferenceEngineBase, VisionCalibrator
 from .yolo_engine import YoloEngine, load_class_names

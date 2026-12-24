@@ -17,7 +17,6 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from MessegeCenter import MessageBus
 from vision.calibration import CoordinateCalibrator
 from vision.config import load_vision_config
 from vision.interfaces import Detection
@@ -100,7 +99,7 @@ class TestHeightAwareROI(unittest.TestCase):
         det = YoloWorkpieceDetector(
             self.cal, engine=engine, config=config,
             meta_path=self.write_json("classes.json", meta))
-        svc = VisionService(bus=MessageBus(), config=config,
+        svc = VisionService(config=config,
                             detector_factory=lambda _cal: det)
         svc.calibrator = self.cal
         det.set_roi(self.cal.tray_roi_px())
@@ -230,7 +229,6 @@ class TestHeightAwareROI(unittest.TestCase):
         np.testing.assert_allclose(det._infer_mask_poly, expected, atol=0.11)
 
     def test_conservative_scan_keeps_candidates_but_only_publishes_interior(self):
-        from MessegeCenter.topics import TOPIC_VISION_TARGET
         from UI.planner import SorterPlanner
 
         det, svc = self.make([self.box(80, 80), self.box(80, 158), self.box(80, -10)],
@@ -240,13 +238,12 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertFalse(self.cal.tray_status["verified"])
         self.assertFalse(svc.validate_auto_pick(det.detect_fast(frame)[0])[0])
         svc._grabber.fresh_observations = lambda *args, **kwargs: self.packets(svc, [frame, frame])
-        with patch.object(svc.bus, "publish") as publish:
-            targets, _ = svc.scan(n_frames=2)
+        targets, _ = svc.scan(n_frames=2)
         allowed = [t for t in targets if t.auto_pick_allowed]
         pending = [t for t in targets if not t.auto_pick_allowed]
         self.assertEqual(len(allowed), 1)
         self.assertEqual(len(pending), 2)
-        publish.assert_called_once_with(TOPIC_VISION_TARGET, allowed, sender="vision")
+        self.assertEqual([t for t in targets if svc.validate_auto_pick(t)[0]], allowed)
         self.assertEqual(svc.last_scan["pending_targets"], 2)
         np.testing.assert_array_equal(det.engine.frames[-1], frame)
         planner = SorterPlanner()
@@ -271,8 +268,6 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertIsNotNone(det.roi)  # 旧框仍可用作参考，不能充当实时托盘内框
 
     def test_continuous_move_and_occlusion_revoke_queued_target(self):
-        from MessegeCenter.topics import TOPIC_VISION_TARGET
-
         _, svc = self.make([self.box(80, 80)], mode="conservative")
         frame = self.fixed_tray_frame(svc)
         moved = np.roll(frame, 20, axis=1)
@@ -282,6 +277,8 @@ class TestHeightAwareROI(unittest.TestCase):
         cases = iter((frame, moved, frame, lost))
 
         def get_packet(after_seq, _timeout):
+            if after_seq == 1 and not received:
+                received.append(svc.get_latest_frame_and_targets()[1][0])
             if after_seq in (1, 2, 3, 4):
                 checks.append(svc.validate_auto_pick(received[0]))
             image = next(cases, None)
@@ -291,14 +288,10 @@ class TestHeightAwareROI(unittest.TestCase):
             data = self.packets(svc, [image])[0]
             return data[0], after_seq + 1, data[2], data[3]
 
-        def publish(topic, target, **_):
-            if topic == TOPIC_VISION_TARGET:
-                received.append(target)
-
         svc._grabber.wait_observation = get_packet
-        with patch.object(svc, "self_check"), patch.object(svc, "_heartbeat"), patch.object(svc.bus, "publish", side_effect=publish):
+        with patch.object(svc, "self_check"):
             svc._worker_loop()
-        self.assertEqual(len(received), 2)
+        self.assertEqual(len(received), 1)
         self.assertEqual(checks, [(True, ""), (False, "tray_position_mismatch"),
                                   (False, "tray_authorization_revoked"), (False, "tray_observation_lost")])
         visible = svc.get_latest_frame_and_targets()[1]
@@ -402,7 +395,7 @@ class TestHeightAwareROI(unittest.TestCase):
         self.assertEqual(reason, "tray_resolution_mismatch")
 
     def test_conservative_hsv_fallback_is_pending(self):
-        from MessegeCenter.topics import VisionTarget
+        from vision.interfaces import VisionTarget
         from vision.detector import WorkpieceDetector
 
         det, svc = self.make(mode="conservative")

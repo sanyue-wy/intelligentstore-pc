@@ -34,8 +34,7 @@ import unittest
 
 import numpy as np
 
-from MessegeCenter import MessageBus
-from MessegeCenter.topics import VisionTarget
+from vision.interfaces import VisionTarget
 
 from vision import gates as G
 from vision import limits as L
@@ -290,7 +289,7 @@ class ScanLimitFilterTest(_EnvGuard):
         from vision.config import load_vision_config
         cfg = load_vision_config()
         cfg.detect["roi_test"] = "center_px"  # 本组隔离测试 A2 限位, 候选归属由桩后端预先确认
-        svc = VisionService(MessageBus(), detector_factory=lambda cal: _FakeDetector(targets),
+        svc = VisionService(detector_factory=lambda cal: _FakeDetector(targets),
                             continuous_detect=False, config=cfg)
         self.addCleanup(svc.stop)
         svc.calibrator.configure_tray({"enabled": False})
@@ -591,7 +590,7 @@ class GateLevelMatrixTest(_EnvGuard):
         self.assertIn("imaging_locked", [i.id for i in rep.fails])
 
     def test_self_check_merges_gates_and_never_says_none(self):
-        svc = VisionService(MessageBus(), continuous_detect=False)
+        svc = VisionService(continuous_detect=False)
         rep = svc.self_check(log=False)
         joined = " | ".join(rep["problems"])
         self.assertTrue(rep["problems"], "自检不能一条问题都没有")
@@ -690,7 +689,7 @@ class GateEnforcementTest(_EnvGuard):
     """A3 (b): 比赛模式 + fail -> start() 抛异常拒绝启动; 无锁(调试)只提示放行。"""
 
     def _svc(self, **over):
-        svc = VisionService(MessageBus(), continuous_detect=False)
+        svc = VisionService(continuous_detect=False)
         self.addCleanup(svc.stop)
         for k, v in over.items():
             setattr(svc.calibrator, k, v)
@@ -723,7 +722,7 @@ class GateEnforcementTest(_EnvGuard):
         os.environ["IS_CALIB_CONFIG"] = cpath
         os.environ["IS_VISION_CONFIG"] = vpath
         os.environ["IS_VISION_CLASSES"] = kpath
-        svc = VisionService(MessageBus(), continuous_detect=False)
+        svc = VisionService(continuous_detect=False)
         self.addCleanup(svc.stop)
         rep = svc.gate_report()
         self.assertTrue(rep.race)

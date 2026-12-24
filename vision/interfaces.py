@@ -14,25 +14,14 @@ STM32 智能分拣系统 - 视觉模块接口契约 (Vision Interfaces)
     WorkpieceDetectorBase 工件识别与定位 (HSV 分割 / 深度学习 / 模板匹配 ...)
     VisionServiceBase     视觉后台服务, 对上层暴露的唯一门面 (Facade)
 
-    上层 (debug 界面、业务路由器) **只** 依赖 VisionServiceBase;
+    上层 (调试界面、比赛流程) **只** 依赖 VisionServiceBase;
     其余三个基类是 VisionServiceBase 的可替换组成部分。
 
 ------------------------------------------------------------------------------
 2. 数据契约 VisionTarget
 ------------------------------------------------------------------------------
-    re-export 自 MessegeCenter.topics.VisionTarget, **不重复定义**。
-    必须复用同一份类: MessegeCenter/router.py 通过 isinstance(payload, VisionTarget)
-    判断分拣任务的载荷, 若另建一份类会导致 isinstance 静默失效。
-
-------------------------------------------------------------------------------
-3. 消息总线约定 (接替方必须遵守, 否则看门狗会误报警)
-------------------------------------------------------------------------------
-    - 心跳:  每 1 秒向 TOPIC_MONITOR_HEARTBEAT 发布
-             ModuleHeartbeat(module_name="vision", status="OK", fps=..., details=...)
-             若缺失, moniter/health.py 的 3 秒看门狗会判定 vision 模块离线,
-             并触发 code=1001 的 WARNING 告警。
-    - 目标:  每检测到一批工件, 向 TOPIC_VISION_TARGET 发布 List[VisionTarget]
-             或优先级最高的单个 VisionTarget, sender 建议填 "vision"。
+    本文件是 VisionTarget 的全仓唯一定义处; 其余模块统一从 vision.interfaces
+    导入, 不重复定义。
 
 ------------------------------------------------------------------------------
 4. 接入方式 (两种)
@@ -57,7 +46,7 @@ STM32 智能分拣系统 - 视觉模块接口契约 (Vision Interfaces)
                 ...
             ))
 
-    之后上层只需 create_vision_service(bus, backend="my_detector") 即可拿到新实现。
+    之后上层只需 create_vision_service(backend="my_detector") 即可拿到新实现。
 
 ------------------------------------------------------------------------------
 5. 内置后端
@@ -103,18 +92,39 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-# 数据契约的单一来源 —— 消息中心已定义, 此处仅 re-export。
-# (见 MessegeCenter/topics.py)
-from MessegeCenter.topics import (
-    TOPIC_MONITOR_HEARTBEAT,
-    TOPIC_VISION_TARGET,
-    ModuleHeartbeat,
-    VisionTarget,
-)
+
+@dataclass
+class VisionTarget:
+    """视觉识别到的目标工件信息"""
+    target_id: int = 0
+    color: str = "red"              # 颜色分类 (red, green, blue, yellow)
+    shape: str = "cube"             # 形状 (cube, cylinder, sphere)
+    confidence: float = 0.95        # 识别置信度
+    u_pixel: float = 0.0            # 图像像素坐标 u
+    v_pixel: float = 0.0            # 图像像素坐标 v
+    x_mm: float = 0.0               # 转换后的物理机械臂 X 坐标 (mm)
+    y_mm: float = 0.0               # 转换后的物理机械臂 Y 坐标 (mm)
+    # ---- 以下为 YOLO 管线新增字段 (均有默认值, 旧代码不受影响) ----
+    class_name: str = ""            # 模型类别 id (classes.json 中的 id)
+    label: str = ""                 # 大屏显示用中文名, 如 "红色五棱柱"
+    info: str = ""                  # 附加信息 (图案/文字/二维码内容), 参与分类
+    category: str = ""              # 分拣类别键: 形状+颜色+信息 完全一致才同类
+    bbox: tuple = ()                # (x1, y1, x2, y2) 像素
+    angle_deg: float = 0.0          # 最小外接矩形角度, 可供夹爪旋转使用
+    hits: int = 1                   # 多帧融合时出现的帧数
+    timestamp: float = field(default_factory=lambda: datetime.now().timestamp())
+    # ---- A1 旁路数据 (可选, 有默认值; 不参与对外契约, 原有 16 个字段名/语义未动) ----
+    # 约定键: model_color / hsv_color / color_conflict / color_source / category_core /
+    #         qr_decoder / qr_ms / qr_budget_exhausted
+    diagnostics: dict = field(default_factory=dict)
+    # 识别候选不等于动作授权；False 必须被自动规划/消息发布路径硬拦截。
+    auto_pick_allowed: bool = True
+    auto_pick_reason: str = ""
 
 
 # ==============================================================================
@@ -322,7 +332,7 @@ class VisionServiceBase(ABC):
     视觉后台服务门面 —— **上层系统唯一依赖的视觉接口**。
 
     生命周期:
-        service = create_vision_service(bus)   # 或 VisionService(bus)
+        service = create_vision_service()   # 或 VisionService()
         service.set_camera_source(use_synthetic=True)
         service.start()
         ...
@@ -333,8 +343,7 @@ class VisionServiceBase(ABC):
         可在工作线程中阻塞 (内部需自行加锁), 但不得阻塞调用方过久。
     """
 
-    def __init__(self, bus: Optional[Any] = None):
-        self.bus = bus
+    def __init__(self):
         self._lock = threading.Lock()
 
     # -- 状态查询 ------------------------------------------------------------
@@ -454,8 +463,8 @@ class VisionBackend:
     """
     一个可插拔的视觉实现。
 
-    service_factory  必填: 无参或接受 bus 的可调用对象, 返回 VisionServiceBase
-                     (约定签名: service_factory(bus) -> VisionServiceBase)
+    service_factory  必填: 接受关键字参数的可调用对象, 返回 VisionServiceBase
+                     (约定签名: service_factory(**kw) -> VisionServiceBase)
     其余三个 factory 选填, 主要供调试界面与测试构造独立组件使用。
     """
     name: str
@@ -501,13 +510,13 @@ def get_vision_backend(name: Optional[str] = None) -> VisionBackend:
         return _BACKENDS[key]
 
 
-def create_vision_service(bus: Optional[Any] = None, backend: Optional[str] = None,
+def create_vision_service(backend: Optional[str] = None,
                           **kwargs) -> VisionServiceBase:
     """
     按后端名称构造视觉服务 —— **上层获取视觉能力的推荐入口**。
 
     # 替换整个视觉实现时, 上层唯一需要改的就是这里的参数:
-    service = create_vision_service(bus, backend="my_detector")
+    service = create_vision_service(backend="my_detector")
     """
     import os
     key = backend or os.environ.get("IS_VISION_BACKEND") or None
@@ -518,7 +527,7 @@ def create_vision_service(bus: Optional[Any] = None, backend: Optional[str] = No
         except Exception:
             key = None
     factory = get_vision_backend(key).service_factory
-    return factory(bus, **kwargs) if kwargs else factory(bus)
+    return factory(**kwargs)
 
 
 __all__ = [
@@ -541,8 +550,4 @@ __all__ = [
     "list_vision_backends",
     "get_vision_backend",
     "create_vision_service",
-    # 消息中心常量 (供实现方发布心跳/目标时引用)
-    "TOPIC_MONITOR_HEARTBEAT",
-    "TOPIC_VISION_TARGET",
-    "ModuleHeartbeat",
 ]

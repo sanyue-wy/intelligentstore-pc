@@ -29,7 +29,7 @@ from typing import List, Tuple, Dict, Optional
 import cv2
 import numpy as np
 
-from MessegeCenter.topics import VisionTarget
+from .interfaces import VisionTarget
 from .interfaces import ColorRange, WorkpieceDetectorBase
 from .calibration import CoordinateCalibrator
 
