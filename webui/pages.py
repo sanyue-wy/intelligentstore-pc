@@ -16,7 +16,7 @@ def nav(active):
         cls = ' class="on"' if href == active else ''
         s += '<a href="%s"%s>%s</a>' % (href, cls, name)
     s += '<span class="spacer"></span><span class="badge dbg">调试模式 · 非比赛</span>'
-    s += '<a href="/screen.png" target="_blank" style="margin-left:8px">大屏预览</a></div>'
+    s += '<a href="/screen" target="_blank" style="margin-left:8px">大屏预览</a></div>'
     return s
 
 
@@ -206,7 +206,7 @@ async function stop(){let d=await post('/api/run/stop');toast(d.ok?'已请求停
 async function estop(){let d=await post('/api/run/estop');toast(d.ok?'已发送急停':'急停失败: '+(d.error||''),d.ok===true)}
 async function precheck(){let d=await post('/api/run/precheck');toast(d.ok?(d.precheck_summary||'自检完成'):('自检失败: '+(d.error||'')),d.ok);refresh()}
 const SN={standby:'待机',running:'运行中',finished:'已完成',error:'异常'};
-let lastScan=-1;
+let lastScreen='';
 let autoChecked=false;
 async function refresh(){
   let d=await J('/api/run/state');
@@ -239,7 +239,7 @@ async function refresh(){
       esc(t.x_mm)+','+esc(t.y_mm)+'</td></tr>').join('')||'<tr><td colspan=4 class="muted">(无)</td></tr>');
   $('log').innerHTML=(d.events||[]).slice(-60).reverse().map(e=>'<div class="'+
     (e.level=='error'?'bad':e.level=='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
-  if(d.scan_n!==lastScan){lastScan=d.scan_n;$('scr').src='/screen.png?'+Date.now();}
+  let sk=d.screen_seq||'';if(sk!==lastScreen){lastScreen=sk;$('scr').src='/screen.png?'+Date.now();}
   if(!autoChecked&&!pc.length&&!d.running){autoChecked=true;post('/api/run/precheck').then(()=>refresh());}
 }
 poll(refresh,900);

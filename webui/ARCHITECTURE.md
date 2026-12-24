@@ -31,7 +31,7 @@
 | `pages.py` | 通讯 / 流程 / 完整三页 HTML 与内联 JS；顶部导航 |
 | `comm_debug.py` | 串口枚举、连接、Mock、命令发送、状态快照、收发日志、MOVE 越界拦截 |
 | `flow_debug.py` | 单步扫描/规划/执行/抖料/重置；完整流程循环线程 |
-| `screen.py` | 比赛大屏只读 HTML（由 :8088 使用） |
+| `screen.py` | 比赛大屏只读 HTML（:8088 / :8090 的 `/screen`）+ 物理屏状态读取、预览图片解析与 PNG 渲染缓存 |
 | `static/app.css` | 全部页面共用样式 |
 | `static/common.js` | `$`、`J`、`post`、`toast`、`poll`、`esc`、`confirm2` 等公共前端函数 |
 | `test_webui.py` | 静态资源、页面、通讯 Mock、流程后端、执行页 HTTP 测试 |
@@ -114,5 +114,5 @@ do_GET / do_POST
 ## 8. 已知限制与遗留问题
 
 - 原 `:8090` 口令登录、`webui.base.token_ok()` 及设置页后端 `SettingsDebug` 已移除；模型管理改用 `tools/model_cli.py`。
-- `/screen` 只在 :8088；:8090 只能看 `/screen.png` 快照。
+- `/screen` 在 :8088 与 :8090 均提供；:8090 顶栏「大屏预览」指向 `/screen`（每 1.2s 刷新），`/screen.png` 为单张快照。
 - POST 请求依赖 `_guard()` 中的 `Origin` / `Sec-Fetch-Site` 同源校验防护跨站请求，未另设 CSRF token。

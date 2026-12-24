@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 import unittest
@@ -87,7 +88,45 @@ class WebuiTest(unittest.TestCase):
         h = pages.page("/run")
         for marker in ("自检", "本轮分拣", "流程 / 错误", "大屏预览", "当前目标"):
             self.assertIn(marker, h)
+        self.assertIn('href="/screen"', h)
+        self.assertIn("screen_seq", h)
         self.assertIsNone(pages.page("/nope"))
+
+    def test_screen_preview_uses_physical_state(self):
+        from PIL import Image
+        from webui import screen as sm
+        calls = []
+
+        def fake_render(seq, name, total, image_path, stage, W=800, H=480):
+            calls.append((seq, name, total, image_path, stage))
+            return Image.new("RGB", (8, 8), (1, 2, 3))
+
+        sm._CACHE.update({"key": None, "png": b""})
+        st = {"ok": True, "seq": 3, "name": "红色半球", "total": 5, "stage": "分拣中",
+              "ts": 100.0, "has_image": False}
+        first = sm.render_preview(st, "", renderer=fake_render)
+        second = sm.render_preview(dict(st), "", renderer=fake_render)
+        self.assertEqual(first, second)
+        self.assertEqual(calls, [(3, "红色半球", 5, "", "分拣中")])
+        changed = dict(st, ts=101.0, name="全部完成", stage="已完成")
+        self.assertNotEqual(sm.screen_signature(st, ""), sm.screen_signature(changed, ""))
+        sm.render_preview(changed, "", renderer=fake_render)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sm.resolve_image_path(st, "/tmp/nope.jpg"), "")
+        with tempfile.TemporaryDirectory() as d:
+            old = os.path.join(d, "old.jpg")
+            new = os.path.join(d, "new.jpg")
+            with open(old, "wb") as fh:
+                fh.write(b"old")
+            time.sleep(0.02)
+            with open(new, "wb") as fh:
+                fh.write(b"newer")
+            orig = sm.X5_IMAGE_FILE
+            try:
+                sm.X5_IMAGE_FILE = old
+                self.assertEqual(sm.resolve_image_path(dict(st, has_image=True), new), new)
+            finally:
+                sm.X5_IMAGE_FILE = orig
 
     def test_comm_mock(self):
         c = CommDebug()

@@ -20,7 +20,7 @@
 | 成员 | 签名 | 返回 | 说明 |
 |---|---|---|---|
 | `LINKS` | `[("视觉调试","/"), ("流程调试","/flow"), ("通讯调试","/comm"), ("完整调试","/run")]` | 常量 | 顶部导航 |
-| `nav` | `nav(active: str) -> str` | HTML 片段 | `active` 为当前路径；附「调试模式 · 非比赛」徽标和 `/screen.png` 链接 |
+| `nav` | `nav(active: str) -> str` | HTML 片段 | `active` 为当前路径；附「调试模式 · 非比赛」徽标和 `/screen` 链接 |
 | `page` | `page(path: str)` | `Optional[str]` | 只认 `/comm`、`/flow`、`/run`，其余返回 `None` |
 
 `page()` 返回完整 HTML，引用 `/static/app.css` 与 `/static/common.js`。视觉页 `/` 的 HTML 不在 `pages.py`，在 `tools/vision_tool.py::HTML`。
@@ -66,7 +66,9 @@
 
 ### 1.6 `webui.screen`
 
-`SCREEN_HTML`：全屏只读大屏页，`<img src="/screen.png">`，每 1200 ms 刷新。该 HTML 由 `UI/run_page.py` 在 :8088 的 `/screen` 返回，不属于 :8090 路由。
+`SCREEN_HTML`：全屏只读大屏页，`<img src="/screen.png">`，每 1200 ms 刷新。`:8088`（`UI/run_page.py`）与 `:8090`（`tools/vision_tool.py`）均提供 `/screen`。
+
+大屏预览：`x5_screen_state()` 读物理屏服务 `:8756/api/state`；`resolve_image_path()` 在宿主机落盘文件 `/tmp/x5_screen_image.jpg` 与调用方容器内路径中取最新的一份（`has_image=false` 时不显示）；`screen_signature()` 生成内容签名（含状态时间戳与图片 mtime/size），`render_preview()` 按签名缓存 PNG，供页面高频刷新。
 
 ## 2. HTTP 接口
 
@@ -89,7 +91,8 @@
 | GET | `/run` | — | 完整调试页 HTML |
 | GET | `/static/app.css` | — | CSS |
 | GET | `/static/common.js` | — | JS |
-| GET | `/screen.png` | — | PNG 大屏预览 |
+| GET | `/screen.png` | — | PNG 大屏预览（读 :8756 当前状态与图片，未变化时复用缓存） |
+| GET | `/screen` | — | 全屏只读大屏页 HTML（每 1.2s 刷新 /screen.png） |
 | GET | `/stream` | — | `multipart/x-mixed-replace; boundary=f` 的 MJPEG 实时画面 |
 | GET | `/calib_board.pdf` | — | A4 标定板 PDF；文件不存在时先生成 |
 
@@ -183,7 +186,7 @@ POST：
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| GET | `/api/run/state` | — | `snapshot()` + `running`：`targets[], scan_stat, slots{}, warnings[], last_result, events[{t,level,msg}], connected, mock, running, state, hint, elapsed_s, total_done, items[{seq,label,conf,slot,result,elapsed_s,message}], precheck[], precheck_ok, precheck_summary, scan_n` |
+| GET | `/api/run/state` | — | `snapshot()` + `running`：`targets[], scan_stat, slots{}, warnings[], last_result, events[{t,level,msg}], connected, mock, running, state, hint, elapsed_s, total_done, items[{seq,label,conf,slot,result,elapsed_s,message}], precheck[], precheck_ok, precheck_summary, scan_n, screen_seq`（物理屏内容签名，变化即驱动大屏预览刷新） |
 | POST | `/api/run/start` | `{"max_items": int}`（默认 20） | `{"ok": true}`；已在运行或未连接为 `ok:false, error` |
 | POST | `/api/run/stop` | `{}` | `{"ok": true}` |
 | POST | `/api/run/precheck` | `{}` | `ok, precheck[], precheck_ok, precheck_summary` |
