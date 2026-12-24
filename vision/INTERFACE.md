@@ -1,6 +1,6 @@
 # vision/ 接口契约
 
-视觉模块的唯一契约源是 `vision/interfaces.py`。上层通过 `create_vision_service()` 拿 `VisionServiceBase`，只调用 `scan()` 等门面方法；相机、标定器、检测器是可替换部件。数据类 `VisionTarget` 直接复用 `MessegeCenter/topics.py`，不得另建一份。
+视觉模块的唯一契约源是 `vision/interfaces.py`。上层通过 `create_vision_service()` 拿 `VisionServiceBase`，只调用 `scan()` 等门面方法；相机、标定器、检测器是可替换部件。数据类 `VisionTarget` 定义在 `vision/interfaces.py`，为全仓唯一定义处，不得另建一份。
 
 ## 1. 对外类 / 函数
 
@@ -178,7 +178,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 
 ### 1.6 数据契约
 
-`VisionTarget`（`MessegeCenter/topics.py`，`vision.interfaces` 只 re-export）：
+`VisionTarget`（定义在 `vision/interfaces.py`，全仓唯一定义处）：
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
@@ -212,12 +212,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 
 ## 3. 消息 topic
 
-| topic | 负载 | 发布方 | 订阅方 |
-|---|---|---|---|
-| `TOPIC_MONITOR_HEARTBEAT`（`monitor/heartbeat`） | `ModuleHeartbeat(module_name="vision", status="OK"\|"ERROR", fps=..., details={"target_count","camera_fps","camera","reconnects","last_error"})` | `VisionService._heartbeat()`，每 1 秒 | `moniter/service.py` 看门狗 |
-| `TOPIC_VISION_TARGET`（`vision/target`） | `scan()` 发布 `List[VisionTarget]`；预览线程发布 `targets[0]` 单个 `VisionTarget` | `VisionService.scan()` / `VisionService._worker_loop()`，`sender="vision"` | 仓库内无固定订阅者；`MessegeCenter/router.py` 在 `TOPIC_TASK_START` 上用 `isinstance(payload, VisionTarget)` 取任务坐标 |
-
-心跳缺失会被 `moniter/health.py` 的 3 秒看门狗判离线。
+无。原消息总线发布与心跳已随消息中心和监控模块一并移除，上层直接调用 `VisionService.scan()` 等接口。
 
 ## 4. 配置文件
 

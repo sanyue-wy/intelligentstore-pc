@@ -35,12 +35,8 @@
           │  vision/   │          │communication│          │   高亮屏     │
           │ YOLO+BPU   │          │ USB CDC 32B │          │ :8756 服务  │
           │ 托盘坐标系  │          └──────┬──────┘          └─────────────┘
-          └─────┬──────┘                 │
-                │ 心跳/目标               │ 状态 (调试台经 router)
-          ┌─────▼────────────────────────▼─────┐   race/*   ┌──────────────┐
-          │ MessegeCenter/ 信息处理中心           │◀──────────│ UI/run_report │
-          │ 总线 + RaceLedger 赛规复核            │──告警────▶│ moniter/ 监控 │
-          └─────────────────────────────────────┘           └──────────────┘
+          └────────────┘                 │
+            vision.scan() / comm 直接调用（原消息总线与监控模块已移除）
    tools/ : 一键模型转换、内参标定、训练      deploy/ : 容器、BPU 挂载、systemd、运维
    webui/ : 统一网页调试台 :8090 (视觉/流程/通讯/完整/设置) ; 比赛执行页 :8088
 ```
@@ -50,13 +46,9 @@
 | `vision/` | YOLOv8（BPU > ONNX > .pt）+ HSV 颜色 + 精定位 + 多帧融合；像素→托盘坐标→机械臂 | [接口](vision/INTERFACE.md) · [架构](vision/ARCHITECTURE.md) · [快速](vision/QUICKSTART.md) |
 | `UI/` | 待机/启动键/执行页/看门狗/风险评估/复盘报告 | [接口](UI/INTERFACE.md) · [架构](UI/ARCHITECTURE.md) · [快速](UI/QUICKSTART.md) |
 | `communication/` | 32 字节定长帧，ACK 重发，任务闭环 | [接口](communication/INTERFACE.md) · [架构](communication/ARCHITECTURE.md) · [快速](communication/QUICKSTART.md) |
-| `MessegeCenter/` | 消息总线 + 按赛规复核每轮分拣信息 | [接口](MessegeCenter/INTERFACE.md) · [架构](MessegeCenter/ARCHITECTURE.md) · [快速](MessegeCenter/QUICKSTART.md) |
-| `moniter/` | 心跳看门狗、资源、告警 | [接口](moniter/INTERFACE.md) · [架构](moniter/ARCHITECTURE.md) · [快速](moniter/QUICKSTART.md) |
 | `tools/` | `./convert.sh` 一键转模型、`vision_tool.py` 命令行、标定、训练 | [接口](tools/INTERFACE.md) · [架构](tools/ARCHITECTURE.md) · [快速](tools/QUICKSTART.md) |
 | `webui/` | 统一网页调试台 :8090（视觉/流程/通讯/完整/设置） | [接口](webui/INTERFACE.md) · [架构](webui/ARCHITECTURE.md) · [快速](webui/QUICKSTART.md) |
 | `deploy/` | 容器、BPU 挂载、systemd、日志、故障速查 | [接口](deploy/INTERFACE.md) · [架构](deploy/ARCHITECTURE.md) · [快速](deploy/QUICKSTART.md) |
-
-> 目录名 `MessegeCenter`（Message）、`moniter`（monitor）是已知拼写错误，贯穿全部 import，保留原样，不要改名。
 
 ## 3. 目录
 
@@ -68,8 +60,6 @@ vision/         视觉: service / detector / yolo_engine / yolo_detector / calib
 UI/             比赛流程: run_competition / planner / controller / display_ui / start_trigger /
                 run_page / run_report / precheck
 communication/  下位机通讯
-MessegeCenter/  信息处理中心: bus / topics / race / router
-moniter/        监控
 tools/          convert_model / vision_tool / calib_intrinsics / train
 deploy/         provision / bpu_bridge / bpu_doctor / is_health / systemd
 webui/          统一网页调试台 (pages / flow_debug / comm_debug / settings / static)
@@ -79,7 +69,7 @@ records/        运行时生成: scans/(每次扫描) runs/(每轮报告)
 ## 4. 测试
 
 ```bash
-for m in vision.test_vision vision.test_vision_gates MessegeCenter.test_bus moniter.test_monitor \
+for m in vision.test_vision vision.test_vision_gates \
          communication.test_comm UI.test_ui webui.test_webui tools.test_convert_model; do
   python3 -m unittest $m
 done
@@ -93,8 +83,7 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 ## 5. 已知遗留
 
 - 通讯 32 字节帧没有 CRC；重发换新 SEQ，下位机按 SEQ 去重失效，ACK 丢失时命令可能执行两次（比赛路径用绝对槽位 `GOTO_SLOT` 与任务闭环，影响有限）。ACK 用 `ack>s && ack-s<500` 模糊匹配。
-- 消息总线默认同步分发，与 `MessegeCenter/interfaces.py` 契约不符；赛前不改默认值。
-- 监控预置 communication / message_center / coordinator 三个模块，但只有视觉发心跳，比赛程序也没启动 `MonitorService`：只是没覆盖，不会误报。
+- `communication/` 文档中对已移除消息路由器的描述已过时；该模块冻结，暂不修改。
 - 上层用到的契约外属性：`client.latest_status`、`vision.detector.engine`、`detect_multi/detect_fast`，换后端时要一并实现。
 - `x5_remote.service` 空载时持续占用约 6.5% 单核（大屏每秒重绘），属另一套交付物，未修。
 

@@ -12,11 +12,9 @@ webui/flow_debug.py ──scan()────────────────
 tools/vision_tool.py ──scan()/detect_now()──┤
                                             ▼
                                    VisionService (service.py)
-                                     │ bus.publish
-        ┌────────────────────────────┼────────────────────────────┐
-        ▼                            ▼                            ▼
- TOPIC_MONITOR_HEARTBEAT     TOPIC_VISION_TARGET          记录线程 → records/scans/
- (moniter 看门狗)             (List[VisionTarget])          raw/ ann/
+                                     │
+                                     ▼
+                                  记录线程 → records/scans/ (raw/ ann/)
 
  VisionService
   ├─ FrameGrabber (cameras/grabber.py) ← create_camera(cfg)
@@ -29,14 +27,14 @@ tools/vision_tool.py ──scan()/detect_now()──┤
        └─ WorkpieceDetector (detector.py): HSV 兜底
 ```
 
-依赖：`cv2`、`numpy`、`MessegeCenter.bus/topics`、`pyserial` 无直接依赖；`YoloEngine` 可选 `hbm_runtime`、`hobot_dnn`、`onnxruntime`、`ultralytics`。被 `UI`、`webui`、`tools/vision_tool.py` 调用。
+依赖：`cv2`、`numpy`、`pyserial` 无直接依赖；`YoloEngine` 可选 `hbm_runtime`、`hobot_dnn`、`onnxruntime`、`ultralytics`。被 `UI`、`webui`、`tools/vision_tool.py` 调用。
 
 ## 3. 内部组成
 
 | 文件 | 职责 |
 |---|---|
-| `interfaces.py` | 4 个 ABC、`VisionTarget` re-export、后端注册表、`create_vision_service()` |
-| `service.py` | `VisionService`：生命周期、取图线程协调、scan 多帧融合、心跳、限位过滤、颜色仲裁、记录、后端注册 |
+| `interfaces.py` | 4 个 ABC、`VisionTarget` 唯一定义、后端注册表、`create_vision_service()` |
+| `service.py` | `VisionService`：生命周期、取图线程协调、scan 多帧融合、限位过滤、颜色仲裁、记录、后端注册 |
 | `config.py` | `VisionConfig`、`load_vision_config()`、环境变量覆盖、`race_mode()` |
 | `detector.py` | HSV `WorkpieceDetector`：颜色掩膜、轮廓/几何矩、标注、降采样 |
 | `yolo_detector.py` | `YoloWorkpieceDetector`：推理 + GrabCut 精定位 + HSV 颜色投票 + 二维码 + 多帧融合 + 视差投影 |
@@ -155,7 +153,7 @@ _build_target:
 
 | 决策 | 原因 |
 |---|---|
-| `VisionTarget` 只在 `MessegeCenter/topics.py` 定义 | 路由器用 `isinstance` 判载荷，另建类会静默失效 |
+| `VisionTarget` 只在 `vision/interfaces.py` 定义 | 全仓唯一定义源，避免各模块出现多份不一致的数据类 |
 | `import cv2` 前设 `OPENCV_OPENCL_RUNTIME=disabled` | RDK X5 容器 OpenCL 上下文坏，`undistortPoints`/`initUndistortRectifyMap` 会无限挂起；BPU 不受影响 |
 | 推理只用一把 `_detect_lock` | BPU 模型句柄非线程安全；scan 优先，预览抢不到锁直接跳过 |
 | `scan()` 永不抛异常 | 比赛流程不能因一次取图/识别异常中断 |
@@ -172,7 +170,6 @@ _build_target:
 
 - 不改 `VisionTarget` 原 16 个字段名/语义；新增信息只能放 `diagnostics`。
 - 不新建第二份 `VisionTarget` 或从别处 re-export。
-- 心跳必须保持 1Hz、`module_name="vision"`，否则 moniter 3 秒看门狗误报离线。
 - 任何新脚本直接 `import cv2` 前必须设 `OPENCV_OPENCL_RUNTIME=disabled`。
 - 不绕过 `limits.check_target()` 发坐标；不绕过 `_enforce_gates()` 启动比赛。
 - `YoloEngine.infer()` 不得并发调用；共享实例必须由 `_detect_lock` 保护。

@@ -115,7 +115,6 @@ _start_job(kind, argv, staged_file)
 
 ## 6. 不变量与禁区
 
-- 不得修改 `MessegeCenter`、`moniter` 的目录拼写。
 - 不得把上传文件直接写入 `vision/models/`；只能进 `tools/build/incoming/`。
 - 不得在网页进程内直接调用 `convert_model.main()`。
 - 设置页所有写操作必须先过 `_require_write()`；比赛锁存在时返回 409。

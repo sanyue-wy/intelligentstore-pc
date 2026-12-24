@@ -97,7 +97,6 @@ python3 -m unittest UI.test_ui
 - 「急停」立即下发并结束本轮；「一键重启」约 10 秒回到待机。
 - `/screen` 无任何按钮或调试控件。
 - 复盘 `report.json` 的 `result`、`total_done`、`slots` 与实际一致。
-- `MessegeCenter` 账本：无动作/显示 `12s` 记 `idle_warn`，`15s` 记 `idle_15s`。
 
 ## 故障速查表
 

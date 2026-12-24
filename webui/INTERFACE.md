@@ -308,7 +308,7 @@ POST：
 
 ## 3. 消息 topic
 
-无。`webui` 不接入 `MessegeCenter` 总线，也不发布 topic。通讯页的数据来自 `communication` 客户端属性 `latest_status` 与原始收发回调。
+无。`webui` 不接入消息总线，也不发布 topic。通讯页的数据来自 `communication` 客户端属性 `latest_status` 与原始收发回调。
 
 ## 4. 配置文件
 

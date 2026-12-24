@@ -4,7 +4,7 @@
 
 比赛流程模块：开机进入待机，等一键启动，然后循环「扫描 → 选件 → 分盒 → 下位机闭环抓放 → 大屏显示」，直到完成、停止、急停或失败上限。同时提供比赛执行页 `:8088`、赛前自检、复盘落盘。
 
-不做：视觉识别与坐标解算（`vision/`）、串口协议（`communication/`）、赛规账本（`MessegeCenter/race.py`）、调试台 `:8090`（`webui/` + `tools/vision_tool.py`）。执行页不含任何手动控制机械臂或改参数的功能。
+不做：视觉识别与坐标解算（`vision/`）、串口协议（`communication/`）、调试台 `:8090`（`webui/` + `tools/vision_tool.py`）。执行页不含任何手动控制机械臂或改参数的功能。
 
 ## 2. 在系统中的位置
 
@@ -21,8 +21,7 @@ UI/run_competition.py  CompetitionApp
    │     └─ UI/remote_screen_client.py      → :8756 /api/screen
    ├─ UI/start_trigger.py StartTrigger      USB / GPIO / web / enter / auto
    ├─ UI/precheck.py      run_precheck
-   ├─ UI/run_report.py    RunReport         → records/runs/ + race/*
-   │                                            └─ MessegeCenter RaceLedger
+   ├─ UI/run_report.py    RunReport         → records/runs/
    └─ UI/run_page.py      RunPage           → 浏览器 :8088
 ```
 

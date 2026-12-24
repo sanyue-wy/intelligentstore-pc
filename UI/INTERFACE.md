@@ -243,13 +243,7 @@ GPIO 消抖 `50ms`，轮询 `0.01s`；`START_KEY_CODES` 为空表示任意键。
 
 ## 3. 消息 topic
 
-`RunReport` 旁路发布，订阅方为 `MessegeCenter` 的 `RaceLedger`。总线不可用时全部跳过。
-
-| topic | 负载 | 发布方 | 订阅方 |
-|---|---|---|---|
-| `race/state` | `RaceState(state, run_id, result, total_done, expected_total, timestamp)` | `UI/run_report.py` | `MessegeCenter/race.py::RaceLedger` |
-| `race/item` | `SortRecord(seq, label, category, slot, result, total, image, conf, x_mm, y_mm, elapsed_s, timestamp)` | `UI/run_report.py` | `RaceLedger` |
-| `race/event` | `{"level": str, "msg": str}` | `UI/run_report.py` | `RaceLedger`（兼作「有动作」心跳） |
+无。原 `RunReport` 旁路发布已随消息中心与赛规账本一并移除。
 
 UI 不订阅任何 topic；视觉与通讯由直接函数调用使用，不经总线。
 
