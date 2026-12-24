@@ -14,7 +14,7 @@ cd /root/Desktop/1/pc_test_stm\ -\ 2/pc_test_stm
 
 比赛程序运行时 `/tmp/is_competition.lock` 的 PID 存活，调试台默认拒绝启动（退出码 2）。先 `./is.sh race off` 或 `./is.sh stop`；确需并存加 `--force`。
 
-## 2. 四个页面
+## 2. 五个页面
 
 | 页面 | 路径 | 用途 |
 |---|---|---|
@@ -22,6 +22,7 @@ cd /root/Desktop/1/pc_test_stm\ -\ 2/pc_test_stm
 | 流程调试 | `/flow` | 扫描一次、规划一次、执行一件、抖料、重置 |
 | 通讯调试 | `/comm` | 串口连接/Mock、发送命令、查看状态帧与收发日志 |
 | 完整调试 | `/run` | 一键循环执行完整流程（Mock + 合成相机可离线） |
+| 设置 | `/settings` | 仅查看并切换板上已转换的 `.bin` 模型 |
 
 顶栏「大屏预览」打开全屏只读大屏 `/screen`（每 1.2s 自动刷新，:8090 与比赛执行页 :8088 均提供）；`/screen.png` 是单张快照。
 
@@ -53,7 +54,7 @@ MOVE 发送前会做越界检查；越界直接拒绝，不产生下行帧。
 
 ## 6. 模型转换与更换
 
-网页设置页已移除，请改用命令行 `tools/model_cli.py`，完整操作步骤与退出码见 [`../tools/AI_MODEL_WORKFLOW.md`](../tools/AI_MODEL_WORKFLOW.md)。
+设置页 `/settings` 只用于查看并切换板上已转换的 `.bin` 模型（切换后需同时重启比赛程序与 `:8090` 调试台，无热重载）；转换、导入、审批、验证、上线仍用 `tools/model_cli.py`，完整操作步骤与退出码见 [`../tools/AI_MODEL_WORKFLOW.md`](../tools/AI_MODEL_WORKFLOW.md)。
 
 ## 7. 验收
 

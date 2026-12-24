@@ -70,7 +70,7 @@ records/        运行时生成: scans/(每次扫描) runs/(每轮报告)
 
 ```bash
 for m in vision.test_vision vision.test_vision_gates \
-         communication.test_comm UI.test_ui webui.test_webui webui.test_debug_http tools.test_convert_model tools.test_model_cli; do
+         communication.test_comm UI.test_ui webui.test_webui webui.test_settings webui.test_debug_http tools.test_convert_model tools.test_model_cli; do
   python3 -m unittest $m
 done
 # 无硬件全流程

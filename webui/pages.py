@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run")]
+LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run"), ("设置", "/settings")]
 
 
 def nav(active):
@@ -246,10 +246,93 @@ poll(refresh,900);
 """
 
 
+# ------------------------------------------------------------------ 设置（精简：已转换 .bin 模型切换）
+_SETTINGS_BODY = """
+<div class="card">
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <h3 style="margin:0">板上已转换 YOLO 模型</h3>
+    <button class="btn sm ghost" onclick="loadModels()">刷新</button>
+  </div>
+  <p id="msum" class="muted" style="margin:8px 0">加载中...</p>
+  <div id="lockwarn" class="badge bad" style="display:none;margin:8px 0;padding:8px 10px">比赛进行中，不能切换模型</div>
+  <div id="txwarn" class="badge bad" style="display:none;margin:8px 0;padding:8px 10px">检测到未完成模型事务，请先恢复对应备份</div>
+  <div id="restartbox" class="card" style="display:none;margin:8px 0;border:1px solid #2f6fdf;background:#162235"></div>
+  <p class="muted" style="font-size:12px;margin:6px 0">本页仅保留查看并切换已转换 .bin 模型；转换、导入、审批、验证与上线请用 <code>python3 tools/model_cli.py</code>（见 <code>tools/AI_MODEL_WORKFLOW.md</code>）。切换后需同时重启比赛程序（<code>./is.sh restart</code> 或执行页「一键重启」）与调试台（<code>./is.sh web</code>，无热重载）。</p>
+</div>
+
+<div class="card" style="margin-top:12px">
+  <h3>现役模型</h3>
+  <div id="activebox" class="muted">--</div>
+</div>
+
+<div class="card" style="margin-top:12px">
+  <h3>可切换备份 <span class="sub">vision/models/old/&lt;备份ID&gt;/</span></h3>
+  <table id="backuptbl"></table>
+</div>
+
+<div class="card" style="margin-top:12px">
+  <h3>未上线候选（只读） <span class="sub">tools/build/candidates/</span></h3>
+  <table id="candtbl"></table>
+</div>
+
+<details class="card" style="margin-top:12px">
+  <summary style="cursor:pointer;font-weight:600">旧式散文件（只读） <span class="sub" id="legacycnt"></span></summary>
+  <table id="legacytbl" style="margin-top:8px"></table>
+</details>
+"""
+
+_SETTINGS_JS = """
+let LOCKED=false;
+function fmtSize(n){if(n==null)return '—';n=+n||0;if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(0)+' KB';return n+' B'}
+async function loadModels(){
+  let d=await J('/api/settings/models');
+  if(!d.ok){toast('读取模型列表失败: '+(d.error||''),false);return}
+  LOCKED=!!d.competition_lock;
+  $('lockwarn').style.display=LOCKED?'':'none';
+  let a=d.active||{};
+  $('txwarn').style.display=a.pending_transaction?'':'none';
+  let s=d.summary||{};
+  $('msum').innerText='板上已转换 .bin 模型共 '+(s.total||0)+' 个（现役 '+(s.active||0)+' + 可切换备份 '+(s.backups||0)+' + 未上线候选 '+(s.candidates||0)+'）；与现役 sha 相同的备份只计一次。';
+  $('activebox').innerHTML='<table><tr><th>模型 ID</th><th>sha8</th><th>上线时间</th><th>类别数</th><th>实际加载文件</th><th>来源备份</th></tr>'+
+    '<tr><td class="mono">'+esc(a.id||'—')+'</td><td class="mono">'+esc(a.sha8||'—')+'</td><td>'+esc(a.promoted_at||'—')+'</td>'+
+    '<td>'+esc(a.class_count!=null?a.class_count:'—')+'</td><td class="mono">'+esc(a.loaded_path||'—')+'</td><td class="mono">'+esc(a.backup_id||'—')+'</td></tr></table>';
+  let bs=d.backups||[];
+  $('backuptbl').innerHTML='<tr><th>备份 ID</th><th>创建时间</th><th>模型 ID</th><th>类别数</th><th>model.bin 大小</th><th>sha8</th><th>状态</th><th>操作</th></tr>'+
+    (bs.map(b=>{
+      let disabled=LOCKED||!b.switchable;
+      let st=b.same_as_active?'<span class="badge">与现役相同</span>':(b.switchable?'<span class="badge ok">可切换</span>':'<span class="muted">'+esc(b.note||'无 .bin，不可切换')+'</span>');
+      let btn=b.switchable?'<button class="btn sm primary" '+(disabled?'disabled':'')+' onclick="doSwitch('+JSON.stringify(b.id).replace(/"/g,'&quot;')+','+JSON.stringify(b.model_id||'—').replace(/"/g,'&quot;')+','+JSON.stringify(b.class_count!=null?b.class_count:'—').replace(/"/g,'&quot;')+')">切换到此模型</button>':'<span class="muted">—</span>';
+      let cls=b.switchable?'':' class="dim"';
+      return '<tr'+cls+'><td class="mono">'+esc(b.id)+'</td><td>'+esc(b.created_at||'—')+'</td><td class="mono">'+esc(b.model_id||'—')+'</td>'+
+        '<td>'+esc(b.class_count!=null?b.class_count:'—')+'</td><td>'+fmtSize(b.size)+'</td><td class="mono">'+esc(b.sha8||'—')+'</td><td>'+st+'</td><td>'+btn+'</td></tr>';
+    }).join('')||'<tr><td colspan=8 class="muted">(无备份)</td></tr>');
+  let cs=d.candidates||[];
+  $('candtbl').innerHTML='<tr><th>候选 ID</th><th>阶段</th><th>类别数</th><th>创建时间</th><th>说明</th></tr>'+
+    (cs.map(c=>'<tr><td class="mono">'+esc(c.id)+'</td><td>'+esc(c.stage||'—')+'</td><td>'+esc(c.class_count!=null?c.class_count:'—')+'</td><td>'+esc(c.created_at||'—')+'</td><td class="mono muted">'+esc(c.hint||('上线请用 python3 tools/model_cli.py promote '+c.id))+'</td></tr>').join('')||'<tr><td colspan=5 class="muted">(无候选)</td></tr>');
+  let ls=d.legacy_files||[];
+  $('legacycnt').innerText='（'+ls.length+' 个文件）';
+  $('legacytbl').innerHTML='<tr><th>文件名</th><th>大小</th><th>修改时间</th></tr>'+
+    (ls.map(f=>'<tr><td class="mono">'+esc(f.name)+'</td><td>'+fmtSize(f.size)+'</td><td>'+esc(f.mtime||'—')+'</td></tr>').join('')||'<tr><td colspan=3 class="muted">(无)</td></tr>');
+}
+async function doSwitch(bid,mid,cnt){
+  if(LOCKED){toast('比赛进行中，不能切换模型',false);return}
+  if(!confirm('将用备份 '+bid+'（模型 '+mid+'，'+cnt+' 类）替换现役模型；当前模型会先自动备份。切换后需重启比赛程序和调试台才生效。'))return;
+  let d=await post('/api/settings/switch',{backup_id:bid,confirm:true});
+  if(!d.ok){toast('切换失败: '+(d.error||''),false);return}
+  let box=$('restartbox');
+  box.style.display='';
+  box.innerHTML='<strong>已切换到备份 '+esc(d.switched_to)+'</strong>（原现役已备份为 <code>'+esc(d.new_backup_id)+'</code>）。<br>'+esc(d.restart_hint||'');
+  toast('切换完成，请重启比赛程序和调试台',true);
+  loadModels();
+}
+loadModels();
+"""
+
 _PAGES = {
     "/comm": ("通讯调试 · 智能分拣", "通讯调试", _COMM_BODY, _COMM_JS),
     "/flow": ("流程调试 · 智能分拣", "流程调试", _FLOW_BODY, _FLOW_JS),
     "/run": ("完整过程调试 · 智能分拣", "完整调试", _RUN_BODY, _RUN_JS),
+    "/settings": ("设置 · 智能分拣", "设置", _SETTINGS_BODY, _SETTINGS_JS),
 }
 
 

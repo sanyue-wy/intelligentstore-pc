@@ -242,7 +242,7 @@ pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:a
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
 .wbmap-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.wbmap-grid label{display:flex;align-items:center;justify-content:space-between;gap:4px}.wbmap-grid input{width:70px;min-width:0}#wbmap summary{cursor:pointer;padding:6px 0}#wbmap button:disabled{opacity:.5;cursor:wait}#wbmap input:focus-visible,#wbmap button:focus-visible{outline:2px solid #fa4;outline-offset:2px}@media(max-width:650px){.wbmap-grid{grid-template-columns:1fr}}
 input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
-<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
+<body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
 <div><label><input type="checkbox" id="rejectv" disabled onchange="diagset()"> 显示过滤前</label>
@@ -582,10 +582,12 @@ def cmd_web(args):
     _wpages = None
     _webui_comm = None
     _webui_flow = None
+    _webui_settings = None
     try:
         from webui import pages as _wpages
         from webui.comm_debug import CommDebug
         from webui.flow_debug import FlowDebug
+        from webui.settings import ModelSwitch
         from communication import create_comm_client as _mk_client
         try:
             # 同一串口只能有一个读取者: 若 --arm 已连接下位机则复用同一 client,
@@ -605,7 +607,8 @@ def cmd_web(args):
             _screen_client = None
         _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d,
                                 screen_client=_screen_client)
-        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程")
+        _webui_settings = ModelSwitch()
+        log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程 / 设置")
     except Exception as e:
         log.warning("调试台附加章节不可用: %s", e)
 
@@ -1299,6 +1302,19 @@ def cmd_web(args):
         shutil.copy(src, os.path.join(hard, base + ".jpg"))
         return {"ok": True, "path": os.path.join(args.regress_dir, base + ".jpg")}
 
+    def _settings_reply(handler, fn):
+        try:
+            handler._json(fn())
+        except _RequestBodyError:
+            raise
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if isinstance(code, int) and 400 <= code < 600:
+                handler._json({"ok": False, "error": str(e)}, code)
+            else:
+                log.error("设置接口异常 (%s)", type(e).__name__)
+                handler._json({"ok": False, "error": "内部错误"}, 500)
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1554,6 +1570,14 @@ def cmd_web(args):
                 d["running"] = _webui_flow.running()
                 d["screen_seq"] = _screen_snapshot()[2]
                 self._json(d)
+            elif _wpages is not None and u.path == "/settings":
+                h = _wpages.page("/settings")
+                if h:
+                    self._send(h.encode(), "text/html; charset=utf-8")
+                else:
+                    self.send_error(404)
+            elif _webui_settings is not None and u.path == "/api/settings/models":
+                _settings_reply(self, _webui_settings.list)
             else:
                 self.send_error(404)
 
@@ -1701,6 +1725,8 @@ def cmd_web(args):
                 c = _webui_flow.client
                 self._json({"ok": bool(c and getattr(c, "is_connected", False) and c.send_estop())}
                            if (c and getattr(c, "is_connected", False)) else {"ok": False, "error": "未连接"})
+            elif _webui_settings is not None and u == "/api/settings/switch":
+                _settings_reply(self, lambda: _webui_settings.switch(self._body()))
             else:
                 self.send_error(404)
 

@@ -1,6 +1,6 @@
 # AI 模型管理工作流手册
 
-`:8090` 的网页设置页已移除，模型转换、导入、审批、板端验证、上线与回滚统一通过 `tools/model_cli.py` 执行。
+`:8090/settings` 网页设置页仅保留「查看并切换板上已转换 `.bin` 模型」功能；其余转换、导入、审批、板端验证、上线与回滚流程仍通过 `tools/model_cli.py` 执行。
 
 ## 1. 硬约束
 
@@ -66,7 +66,7 @@
    python3 tools/model_cli.py promote <cid>
    ```
 8. 按返回的 `restart_hint` 重启视觉进程，然后做一次扫描验证。
-9. 若上线后出现异常，用 `promote` 返回（或 `status` 列出）的 `backup_id` 回滚并再次重启：
+9. 若上线后出现异常，用 `promote` 返回（或 `status` 列出）的 `backup_id` 回滚并再次重启（也可在 `:8090/settings` 点切换，同样需重启比赛程序与调试台）：
    ```bash
    python3 tools/model_cli.py rollback <backup_id>
    ```

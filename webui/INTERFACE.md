@@ -19,9 +19,9 @@
 
 | 成员 | 签名 | 返回 | 说明 |
 |---|---|---|---|
-| `LINKS` | `[("视觉调试","/"), ("流程调试","/flow"), ("通讯调试","/comm"), ("完整调试","/run")]` | 常量 | 顶部导航 |
+| `LINKS` | `[("视觉调试","/"), ("流程调试","/flow"), ("通讯调试","/comm"), ("完整调试","/run"), ("设置","/settings")]` | 常量 | 顶部导航 |
 | `nav` | `nav(active: str) -> str` | HTML 片段 | `active` 为当前路径；附「调试模式 · 非比赛」徽标和 `/screen` 链接 |
-| `page` | `page(path: str)` | `Optional[str]` | 只认 `/comm`、`/flow`、`/run`，其余返回 `None` |
+| `page` | `page(path: str)` | `Optional[str]` | 只认 `/comm`、`/flow`、`/run`、`/settings`，其余返回 `None` |
 
 `page()` 返回完整 HTML，引用 `/static/app.css` 与 `/static/common.js`。视觉页 `/` 的 HTML 不在 `pages.py`，在 `tools/vision_tool.py::HTML`。
 
@@ -32,6 +32,7 @@
 | `/comm` | `通讯调试 · 智能分拣` | 通讯调试 |
 | `/flow` | `流程调试 · 智能分拣` | 流程调试 |
 | `/run` | `完整过程调试 · 智能分拣` | 完整调试 |
+| `/settings` | `设置 · 智能分拣` | 设置 |
 
 ### 1.3 `webui.comm_debug.CommDebug`
 
@@ -89,6 +90,7 @@
 | GET | `/comm` | — | 通讯调试页 HTML |
 | GET | `/flow` | — | 流程调试页 HTML |
 | GET | `/run` | — | 完整调试页 HTML |
+| GET | `/settings` | — | 精简设置页 HTML（仅已转换 `.bin` 模型查看与切换） |
 | GET | `/static/app.css` | — | CSS |
 | GET | `/static/common.js` | — | JS |
 | GET | `/screen.png` | — | PNG 大屏预览（读 :8756 当前状态与图片，未变化时复用缓存） |
@@ -194,6 +196,17 @@ POST：
 
 注意：`/api/run`（无 `/state`）是视觉页的比赛报告查询；`/api/run/state` 是完整调试的状态。
 
+### 2.7 设置（`/settings`，精简模型切换）
+
+仅保留以下两个路由，其余转换/导入/审批/验证/上线均走 `tools/model_cli.py`。写操作通过 `_guard()` 同源校验与 `MAX_JSON_BODY` 限制，比赛锁由 `model_candidates.require_write()` 强制执行。
+
+| 方法 | 路径 | 请求 | 响应 / 错误码 |
+|---|---|---|---|
+| GET | `/api/settings/models` | — | `200`: `ok, summary{total,active,backups,candidates}, active{id,sha8,has_bin,promoted_at,backup_id,class_count,loaded_path,pending_transaction}, backups[], candidates[], legacy_files[], competition_lock, restart_hint` |
+| POST | `/api/settings/switch` | `{"backup_id": "YYYYMMDD-HHMMSS[-NNN]", "confirm": true}` | `200`: `ok, switched_to, new_backup_id, restart_hint`；`400` 参数非法/未确认；`403` 跨站拒绝；`404` 备份不存在；`409` 比赛锁存在/备份无 `model.bin`/校验失败；`500` 内部错误 |
+
+切换只修改磁盘文件（委托 `model_candidates.rollback()`，切换前自动备份当前现役模型），无热重载；完成后须同时重启 `:8088` 比赛程序（`./is.sh restart` 或执行页「一键重启」）与 `:8090` 调试台（`./is.sh web`）。
+
 ### 2.8 错误码汇总
 
 | 码 | 来源 | 含义 |
@@ -244,8 +257,8 @@ POST：
 | `IS_WEB_HOST` | `0.0.0.0` | `--host` 默认值 |
 | `IS_VISION_CONFIG` | `vision_config.json` | 相机/ROI/白平衡写入目标 |
 | `IS_CALIB_CONFIG` | `vision/calib_config.json` | 通讯页独立限位检查时的配置路径 |
-| `IS_COMPILE_HOST` | 空 | 设置页只读展示的环境变量（`env_override`），不写入配置文件 |
-| `IS_SSH_BATCH` | 空 | 设置页子进程设为 `1`，让 SSH 加 `BatchMode=yes` |
+| `IS_COMPILE_HOST` | 空 | `model_cli.py` 只读展示的环境变量（`env_override`），不写入配置文件 |
+| `IS_SSH_BATCH` | 空 | `model_cli.py convert` 子进程设为 `1`，让 SSH 加 `BatchMode=yes` |
 
 ## 5. 命令行
 
@@ -273,11 +286,11 @@ POST：
 
 ## 7. 不一致
 
-- `webui/pages.py` 提供 3 个附加页面（`/comm`、`/flow`、`/run`），导航共 4 项（含视觉页 `/`）；原设置页已移除。
+- `webui/pages.py` 提供 4 个附加页面（`/comm`、`/flow`、`/run`、`/settings`），导航共 5 项（含视觉页 `/`）。
 - `webui/screen.py` 的 `/screen` 页面由 `UI/run_page.py` 在 :8088 返回；:8090 只有 `/screen.png`，没有 `/screen`。
 - 原 `:8090` 口令校验（`_authed()`、`token_ok()`）已移除。
 - `webui/comm_debug.py` 文档串称「替代 `debug/communication_debug/app.py`」，该目录在当前仓库已不存在。
-- 原设置页已移除；模型写操作的比赛锁由 `tools/model_candidates.py::require_write()` 强制执行。
+- 精简设置页 `/settings` 的切换写操作委托 `tools/model_candidates.py::rollback()`，比赛锁由 `require_write()` 强制执行。
 - `--force` 只绕过启动时的比赛锁检查，不绕过模型写操作的比赛锁。
 
 

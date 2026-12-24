@@ -113,6 +113,6 @@ do_GET / do_POST
 
 ## 8. 已知限制与遗留问题
 
-- 原 `:8090` 口令登录、`webui.base.token_ok()` 及设置页后端 `SettingsDebug` 已移除；模型管理改用 `tools/model_cli.py`。
+- 原 `:8090` 口令登录、`webui.base.token_ok()` 及旧设置页后端 `SettingsDebug` 已移除；`webui/settings.py::ModelSwitch` 仅只读列出板上已转换 `.bin` 模型，切换委托 `model_candidates.rollback()`（无热重载，需同时重启比赛程序与调试台）；其余模型流程使用 `tools/model_cli.py`。
 - `/screen` 在 :8088 与 :8090 均提供；:8090 顶栏「大屏预览」指向 `/screen`（每 1.2s 刷新），`/screen.png` 为单张快照。
 - POST 请求依赖 `_guard()` 中的 `Origin` / `Sec-Fetch-Site` 同源校验防护跨站请求，未另设 CSRF token。

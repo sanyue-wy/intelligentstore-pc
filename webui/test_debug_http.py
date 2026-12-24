@@ -34,7 +34,8 @@ class DebugHTTPTest(unittest.TestCase):
                 "communication": SimpleNamespace(create_comm_client=Mock()),
                 "webui.comm_debug": SimpleNamespace(CommDebug=Mock()),
                 "webui.flow_debug": SimpleNamespace(FlowDebug=Mock()),
-                "webui.pages": SimpleNamespace(page=lambda path: None),
+                "webui.pages": SimpleNamespace(page=lambda path: '<html><a href="/settings">设置</a></html>' if path == "/settings" else None),
+                "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
             }))
             # Isolate the parent package as well; no UI/communication imports or real server.
             fakes.enter_context(patch.dict(sys.modules, {
@@ -65,13 +66,13 @@ class DebugHTTPTest(unittest.TestCase):
         self.assertNotIn("?t=", self.startup)
         self.assertIn("无口令", self.startup)
 
-    def test_open_access_settings_removed_and_cross_site_guard(self):
+    def test_open_access_settings_page_and_cross_site_guard(self):
         code, _, html = self.request("GET", "/")
         self.assertEqual(code, 200)
         self.assertIn("智能分拣调试台".encode("utf-8"), html)
-        self.assertNotIn(b'href="/settings"', html)
+        self.assertIn(b'href="/settings"', html)
 
-        self.assertEqual(self.request("GET", "/settings")[0], 404)
+        self.assertEqual(self.request("GET", "/settings")[0], 200)
 
         for hdrs in (
             (("Origin", "https://evil.invalid"), ("Host", "127.0.0.1:8090")),

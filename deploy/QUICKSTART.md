@@ -20,7 +20,7 @@ git fetch origin && git checkout main && git pull --ff-only
 bash -n is.sh start_competition.sh convert.sh deploy/*.sh && echo "shell OK"
 docker exec intelligentstoring bash -lc 'cd /app && python3 -m unittest \
   vision.test_vision vision.test_vision_gates \
-  communication.test_comm UI.test_ui webui.test_webui webui.test_debug_http tools.test_convert_model tools.test_model_cli'
+  communication.test_comm UI.test_ui webui.test_webui webui.test_settings webui.test_debug_http tools.test_convert_model tools.test_model_cli'
 ```
 
 ### 3. 调试模式

@@ -69,7 +69,7 @@ docker exec -w /app intelligentstoring python3 -B -m vision.gates --json
 
 ### 网页方式
 
-1. 设置页核对受控编译机、类型及 WSL 发行版；当前配置是 Ubuntu-24.04。
+1. `python3 tools/model_cli.py status` 核对受控编译机、类型及 WSL 发行版；当前配置是 Ubuntu-24.04。
 2. 上传PT生成候选，或导入标准ZIP（根目录 model.bin、model.onnx、meta.json，可选report.json）。
 3. 对照类别差异，修订形状、显示名、实测物高、thin_wall，明确确认并审批。
 4. 准备独立带标注 `dataset/regression`；本板验证BPU/ONNX、离线基准、回归。
