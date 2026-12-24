@@ -23,6 +23,11 @@ class DebugHTTPTest(unittest.TestCase):
         self.svc.scan.return_value = ([], None)
         self.svc.last_scan = {}
         self.server = Mock()
+        self.flow = Mock()
+        self.flow.get_slot_image.return_value = None
+        self.flow.restart_full.return_value = {"ok": True}
+        self.flow.snapshot.return_value = {}
+        self.flow.running.return_value = False
         with ExitStack() as fakes:
             fakes.enter_context(patch.object(self.tool, "build_service", return_value=self.svc))
             fakes.enter_context(patch.object(self.tool, "ThreadingHTTPServer", self.server))
@@ -33,7 +38,7 @@ class DebugHTTPTest(unittest.TestCase):
                 "UI.run_report": SimpleNamespace(RUNS_DIR="unused", list_runs=Mock()),
                 "communication": SimpleNamespace(create_comm_client=Mock()),
                 "webui.comm_debug": SimpleNamespace(CommDebug=Mock()),
-                "webui.flow_debug": SimpleNamespace(FlowDebug=Mock()),
+                "webui.flow_debug": SimpleNamespace(FlowDebug=Mock(return_value=self.flow)),
                 "webui.pages": SimpleNamespace(page=lambda path: '<html><a href="/settings">设置</a></html>' if path == "/settings" else None),
                 "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
             }))
@@ -120,6 +125,43 @@ class DebugHTTPTest(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertNotIn(self.secret.encode(), data)
         self.assertNotIn(self.secret, "\n".join(logs.output))
+
+    def test_run_slot_image_and_restart_routes(self):
+        self.flow.get_slot_image.return_value = b"\xff\xd8\xff\xd9"
+        code, head, data = self.request("GET", "/api/run/slot_image?slot=1")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Content-Type: image/jpeg", head)
+        self.assertIn(b"Cache-Control: no-store", head)
+        self.assertEqual(data, b"\xff\xd8\xff\xd9")
+        self.flow.get_slot_image.assert_called_with(1)
+
+        self.flow.get_slot_image.reset_mock()
+        for bad_q in ("slot=0", "slot=7", "slot=abc", ""):
+            with self.subTest(query=bad_q):
+                suffix = f"?{bad_q}" if bad_q else ""
+                code, _, _ = self.request("GET", f"/api/run/slot_image{suffix}")
+                self.assertEqual(code, 404)
+        self.flow.get_slot_image.assert_not_called()
+
+        self.flow.get_slot_image.return_value = None
+        code, _, _ = self.request("GET", "/api/run/slot_image?slot=2")
+        self.assertEqual(code, 404)
+
+        for hdrs in (
+            (("Origin", "https://evil.invalid"), ("Host", "127.0.0.1:8090")),
+            (("Sec-Fetch-Site", "cross-site"), ("Host", "127.0.0.1:8090")),
+        ):
+            with self.subTest(headers=hdrs):
+                code, _, _ = self.request("POST", "/api/run/restart", headers=hdrs, forbid_read=True)
+                self.assertEqual(code, 403)
+        self.flow.restart_full.assert_not_called()
+
+        code, _, data = self.request("POST", "/api/run/restart", headers=(
+            ("Origin", "http://127.0.0.1:8090"), ("Host", "127.0.0.1:8090"),
+        ))
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data), {"ok": True})
+        self.flow.restart_full.assert_called_once_with({})
 
 
 if __name__ == "__main__":

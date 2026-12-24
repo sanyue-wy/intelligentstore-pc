@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -265,6 +266,395 @@ class WebuiTest(unittest.TestCase):
         self.assertEqual(names[0], (0, "开始分拣", 0, "分拣中"))
         self.assertEqual(names[1][:3], (1, "红色半球", 1))
         self.assertEqual(names[-1], (1, "全部完成", 1, "已完成"))
+
+    def _make_flow_env(self, labels=("红色半球", "蓝色正方体", "绿色圆柱"), allow_mock=True,
+                       controller_timeout=12.0, connected=True, sort_fn=None):
+        seq = {"i": 0}
+
+        def make_target(idx):
+            lbl = labels[idx % len(labels)]
+            return SimpleNamespace(
+                id=idx + 1, label=lbl, color=lbl[:2], shape=lbl[2:], info="",
+                category=f"{lbl}|{lbl}|", confidence=0.92,
+                x_mm=10.0 + idx * 5, y_mm=20.0, u_pixel=100.0 + idx * 80, v_pixel=100.0,
+                bbox=(idx * 80, 60, idx * 80 + 40, 120), hits=3,
+                auto_pick_allowed=True, auto_pick_reason="",
+            )
+
+        def scan():
+            return [make_target(seq["i"])], {"n": 1}
+
+        svc = SimpleNamespace(
+            scan=scan,
+            validate_auto_pick=lambda _target: (True, ""),
+            calibrator=SimpleNamespace(config_path=None),
+            begin_preview_hold=lambda: None,
+            end_preview_hold=lambda: None,
+        )
+        calls = []
+
+        def connect_mock():
+            calls.append("connect_mock")
+            client.is_connected = True
+            client.is_mock = True
+            return True
+
+        client = SimpleNamespace(
+            is_mock=False, is_connected=connected, motion_calib_path=None,
+            connect_mock=connect_mock,
+        )
+        fd = FlowDebug(svc, client=client, target_to_dict=lambda t: {"label": t.label},
+                       controller_timeout=controller_timeout, allow_mock=allow_mock)
+        ok_res = SimpleNamespace(success=True, fatal=False, grip_fail=False, slot_fail=False,
+                                 elapsed_s=0.1, message="ok")
+        def _wrapped_sort(*a, **kw):
+            if sort_fn is not None:
+                res = sort_fn(*a, **kw)
+            else:
+                res = ok_res
+            seq["i"] += 1
+            return res
+
+        fd._controller = SimpleNamespace(sort_one=_wrapped_sort)
+        return fd, client, calls
+
+    def test_restart_full_resets_state_and_keeps_client(self):
+        fd, client, _ = self._make_flow_env()
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        with tempfile.TemporaryDirectory() as d:
+            img_path = os.path.join(d, "shot.jpg")
+            with open(img_path, "wb") as fh:
+                fh.write(b"\xff\xd8\xff\xd9")
+            fd._save_shot = lambda _target, _idx: img_path
+            self.assertTrue(fd.start_full({"max_items": 2})["ok"])
+            fd._run_thread.join(timeout=5)
+            self.assertEqual(fd.total_done, 2)
+            self.assertTrue(fd.planner.slots_summary())
+            self.assertTrue(fd.slot_images)
+            old_run_id = fd._run_id
+            old_client = fd.client
+            gate = threading.Event()
+            entered = threading.Event()
+
+            def hold_precheck():
+                entered.set()
+                gate.wait(timeout=2)
+                return {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+
+            fd.refresh_precheck = hold_precheck
+            r = fd.restart_full({"max_items": 1})
+            self.assertTrue(r["ok"], r)
+            self.assertTrue(entered.wait(timeout=2))
+            try:
+                s = fd.snapshot()
+                self.assertEqual(fd._run_id, old_run_id + 1)
+                self.assertEqual(s["run_id"], old_run_id + 1)
+                self.assertIs(fd.client, old_client)
+                self.assertTrue(fd.client.is_connected)
+                self.assertEqual(fd.planner.slots_summary(), {})
+                self.assertEqual(fd.items, [])
+                self.assertEqual(fd.total_done, 0)
+                self.assertEqual(fd.slot_images, {})
+                msgs = [e["msg"] for e in s["events"]]
+                self.assertTrue(msgs[0].startswith("已执行刷新重新开始"), msgs)
+                self.assertTrue(any(m.startswith("===== 开始完整流程") for m in msgs), msgs)
+                self.assertEqual(len([m for m in msgs if "开始完整流程" in m]), 1, msgs)
+                self.assertFalse(any("结果:" in m for m in msgs), msgs)
+            finally:
+                gate.set()
+                fd._run_thread.join(timeout=5)
+
+    def test_restart_full_waits_for_old_thread_single_flow_thread(self):
+        release_old = threading.Event()
+        old_entered = threading.Event()
+        new_started = threading.Event()
+        run_count = {"n": 0}
+        max_alive = {"n": 0}
+        stop_monitor = threading.Event()
+
+        def monitor():
+            while not stop_monitor.is_set():
+                alive = sum(1 for t in threading.enumerate() if t.name == "FlowFull" and t.is_alive())
+                if alive > max_alive["n"]:
+                    max_alive["n"] = alive
+                time.sleep(0.005)
+
+        def sort_fn(*a, **kw):
+            run_count["n"] += 1
+            if run_count["n"] == 1:
+                old_entered.set()
+                release_old.wait(timeout=3)
+            else:
+                new_started.set()
+            return SimpleNamespace(success=True, fatal=False, grip_fail=False,
+                                   slot_fail=False, elapsed_s=0.05, message="ok")
+
+        fd, _, _ = self._make_flow_env(sort_fn=sort_fn)
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        mon = threading.Thread(target=monitor, daemon=True)
+        mon.start()
+        try:
+            self.assertTrue(fd.start_full({"max_items": 2})["ok"])
+            self.assertTrue(old_entered.wait(timeout=2))
+            old_thread = fd._run_thread
+            res_holder = {}
+
+            def do_restart():
+                res_holder["r"] = fd.restart_full({"max_items": 1})
+
+            rt = threading.Thread(target=do_restart)
+            rt.start()
+            time.sleep(0.08)
+            self.assertFalse(new_started.is_set())
+            release_old.set()
+            rt.join(timeout=5)
+            self.assertTrue(res_holder["r"]["ok"], res_holder)
+            self.assertFalse(old_thread.is_alive())
+            fd._run_thread.join(timeout=5)
+            self.assertTrue(new_started.is_set())
+            self.assertLessEqual(max_alive["n"], 1)
+        finally:
+            release_old.set()
+            stop_monitor.set()
+            mon.join(timeout=2)
+
+    def test_restart_full_timeout_keeps_state(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        def blocked_sort(*a, **kw):
+            entered.set()
+            release.wait(timeout=5)
+            return SimpleNamespace(success=True, fatal=False, grip_fail=False,
+                                   slot_fail=False, elapsed_s=0.1, message="ok")
+
+        fd, _, _ = self._make_flow_env(controller_timeout=0.05, sort_fn=blocked_sort)
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        fd.total_done = 2
+        fd.items = [{"seq": 1, "label": "red", "slot": 1, "result": "ok"}]
+        self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+        self.assertTrue(entered.wait(timeout=2))
+        try:
+            fd.controller_timeout = 0.05
+            t_orig = fd._run_thread
+            orig_join = t_orig.join
+
+            def short_join(timeout=None):
+                return orig_join(timeout=0.05)
+
+            t_orig.join = short_join
+            r = fd.restart_full({"max_items": 1})
+            self.assertFalse(r["ok"])
+            self.assertIn("尚未结束", r["error"])
+            self.assertEqual(fd.total_done, 2)
+            self.assertEqual(len(fd.items), 1)
+        finally:
+            release.set()
+            fd._run_thread.join(timeout=5)
+
+    def test_concurrent_restart_and_start_locks(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        def slow_sort(*a, **kw):
+            entered.set()
+            release.wait(timeout=1.5)
+            return SimpleNamespace(success=True, fatal=False, grip_fail=False,
+                                   slot_fail=False, elapsed_s=0.05, message="ok")
+
+        fd, _, _ = self._make_flow_env(sort_fn=slow_sort)
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        barrier = threading.Barrier(2)
+        results = []
+        lock = threading.Lock()
+
+        def call_start():
+            barrier.wait()
+            r = fd.start_full({"max_items": 1})
+            with lock:
+                results.append(r)
+
+        t1 = threading.Thread(target=call_start)
+        t2 = threading.Thread(target=call_start)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        self.assertEqual(sum(1 for r in results if r.get("ok")), 1, results)
+        self.assertEqual(sum(1 for t in threading.enumerate() if t.name == "FlowFull" and t.is_alive()), 1)
+        release.set()
+        fd._run_thread.join(timeout=5)
+
+        release2 = threading.Event()
+        entered2 = threading.Event()
+        fd._controller.sort_one = lambda *a, **kw: (entered2.set(), release2.wait(timeout=0.3),
+                                                    SimpleNamespace(success=True, fatal=False,
+                                                                    grip_fail=False, slot_fail=False,
+                                                                    elapsed_s=0.05, message="ok"))[2]
+        self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+        self.assertTrue(entered2.wait(timeout=2))
+        barrier2 = threading.Barrier(2)
+        r_results = []
+
+        def call_restart():
+            barrier2.wait()
+            r = fd.restart_full({"max_items": 1})
+            with lock:
+                r_results.append(r)
+
+        rt1 = threading.Thread(target=call_restart)
+        rt2 = threading.Thread(target=call_restart)
+        rt1.start()
+        rt2.start()
+        time.sleep(0.05)
+        release2.set()
+        rt1.join(timeout=5)
+        rt2.join(timeout=5)
+        oks = [r for r in r_results if r.get("ok")]
+        fails = [r for r in r_results if not r.get("ok")]
+        self.assertEqual(len(oks), 1, r_results)
+        self.assertEqual(len(fails), 1, r_results)
+        self.assertTrue("请勿重复点击" in fails[0]["error"] or "已在运行" in fails[0]["error"], fails[0])
+        fd._run_thread.join(timeout=5)
+
+    def test_start_full_resumes_and_restart_or_reset_clears(self):
+        def paced_sort(*a, **kw):
+            time.sleep(0.08)
+            return SimpleNamespace(success=True, fatal=False, grip_fail=False,
+                                   slot_fail=False, elapsed_s=0.08, message="ok")
+
+        fd, _, _ = self._make_flow_env(sort_fn=paced_sort)
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        with tempfile.TemporaryDirectory() as d:
+            img1 = os.path.join(d, "g1.jpg")
+            img2 = os.path.join(d, "g2.jpg")
+            with open(img1, "wb") as fh:
+                fh.write(b"img1")
+            with open(img2, "wb") as fh:
+                fh.write(b"img2")
+            shots = [img1, img2, img1, img2]
+            fd._save_shot = lambda _target, _idx: shots.pop(0) if shots else img1
+
+            self.assertTrue(fd.start_full({"max_items": 2})["ok"])
+            fd._run_thread.join(timeout=5)
+            fd.stop_full()
+            fd._run_thread.join(timeout=5)
+            slots_before = fd.planner.slots_summary()
+            items_before = len(fd.items)
+            elapsed_before = fd.elapsed_s
+            imgs_before = dict(fd.slot_images)
+            self.assertEqual(fd.total_done, 2)
+            self.assertEqual(fd.total_done, sum(v["count"] for v in slots_before.values()))
+            self.assertGreater(elapsed_before, 0.0)
+            self.assertTrue(imgs_before)
+
+            # Pause right at resume start (before scan/slot_for) to assert exact inherited state
+            item3_entered = threading.Event()
+            item3_release = threading.Event()
+
+            def gated_precheck():
+                item3_entered.set()
+                item3_release.wait(timeout=2)
+                return {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+
+            fd.refresh_precheck = gated_precheck
+            self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+            self.assertTrue(item3_entered.wait(timeout=2))
+            try:
+                self.assertEqual(fd.planner.slots_summary(), slots_before)
+                self.assertEqual(len(fd.items), items_before)
+                self.assertEqual(fd.total_done, 2)
+                self.assertEqual(fd.total_done, sum(v["count"] for v in fd.planner.slots_summary().values()))
+                self.assertGreaterEqual(fd.snapshot()["elapsed_s"], elapsed_before)
+                for k, v in imgs_before.items():
+                    self.assertIn(k, fd.slot_images)
+                    self.assertEqual(fd.slot_images[k]["ver"], v["ver"])
+            finally:
+                item3_release.set()
+            fd._run_thread.join(timeout=5)
+            self.assertEqual(fd.total_done, 3)
+            self.assertEqual(fd.total_done, sum(v["count"] for v in fd.planner.slots_summary().values()))
+            self.assertGreaterEqual(fd.elapsed_s, elapsed_before)
+            self.assertTrue(any("继续完整流程" in e["msg"] for e in fd.events))
+
+            # 6b: restart_full clears and sets running
+            gate = threading.Event()
+            entered = threading.Event()
+
+            def hold_restart_precheck():
+                entered.set()
+                gate.wait(timeout=2)
+                return {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+
+            fd.refresh_precheck = hold_restart_precheck
+            self.assertTrue(fd.restart_full({"max_items": 1})["ok"])
+            self.assertTrue(entered.wait(timeout=2))
+            self.assertEqual(fd.total_done, 0)
+            self.assertEqual(fd.items, [])
+            self.assertEqual(fd.planner.slots_summary(), {})
+            self.assertEqual(fd.state, "running")
+            gate.set()
+            fd._run_thread.join(timeout=5)
+
+            # 6b: reset clears and sets standby
+            self.assertTrue(fd.reset()["ok"])
+            self.assertEqual(fd.total_done, 0)
+            self.assertEqual(fd.items, [])
+            self.assertEqual(fd.planner.slots_summary(), {})
+            self.assertEqual(fd.state, "standby")
+
+    def test_official_no_mock_blocks_start_and_restart(self):
+        fd, client, calls = self._make_flow_env(allow_mock=False, connected=False)
+        self.assertFalse(fd.snapshot()["allow_mock"])
+        r1 = fd.start_full({"max_items": 1})
+        self.assertFalse(r1["ok"])
+        self.assertIn("正式模式不使用 Mock", r1["error"])
+        r2 = fd.restart_full({"max_items": 1})
+        self.assertFalse(r2["ok"])
+        self.assertIn("正式模式不使用 Mock", r2["error"])
+        self.assertEqual(calls, [])
+        self.assertFalse(client.is_connected)
+
+    def test_slot_images_monotonic_and_error_guards(self):
+        fd, _, _ = self._make_flow_env(labels=("红色半球", "蓝色正方体"))
+        with tempfile.TemporaryDirectory() as d:
+            p1 = os.path.join(d, "a.jpg")
+            p2 = os.path.join(d, "b.jpg")
+            with open(p1, "wb") as fh:
+                fh.write(b"JPEG1")
+            with open(p2, "wb") as fh:
+                fh.write(b"JPEG2")
+            shots = [p1, p2, p1]
+            fd._save_shot = lambda _target, _idx: shots.pop(0)
+
+            fd.scan()
+            self.assertTrue(fd.exec_one({"strict": True})["ok"])
+            s1 = fd.snapshot()["slot_images"]
+            self.assertEqual(s1, {"1": 1})
+            self.assertEqual(fd.get_slot_image(1), b"JPEG1")
+
+            fd.scan()
+            self.assertTrue(fd.exec_one({"strict": True})["ok"])
+            s2 = fd.snapshot()["slot_images"]
+            self.assertEqual(s2, {"1": 1, "2": 2})
+            self.assertEqual(fd.get_slot_image(2), b"JPEG2")
+
+            # slot_for exception must not record image
+            def boom(_t):
+                raise RuntimeError("planner boom")
+
+            orig_slot_for = fd.planner.slot_for
+            fd.planner.slot_for = boom
+            fd.scan()
+            self.assertTrue(fd.exec_one({"strict": True})["ok"])
+            fd.planner.slot_for = orig_slot_for
+            self.assertEqual(fd.snapshot()["slot_images"], {"1": 1, "2": 2})
+            self.assertEqual(fd.get_slot_image(1), b"JPEG1")
+
+            self.assertIsNone(fd.get_slot_image(0))
+            self.assertIsNone(fd.get_slot_image(7))
+            self.assertIsNone(fd.get_slot_image("1"))
+            self.assertIsNone(fd.get_slot_image(True))
 
     def test_run_page_http(self):
         from UI.run_page import RunPage

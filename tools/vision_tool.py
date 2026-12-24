@@ -225,6 +225,7 @@ def cmd_regress(args):
 
 # ============================================================================== web
 MAX_JSON_BODY = 64 * 1024
+OFFICIAL_NO_MOCK = True
 
 
 class _RequestBodyError(ValueError):
@@ -606,7 +607,8 @@ def cmd_web(args):
         except Exception:
             _screen_client = None
         _webui_flow = FlowDebug(svc=svc, client=_shared_client, target_to_dict=t2d,
-                                screen_client=_screen_client)
+                                screen_client=_screen_client,
+                                allow_mock=not (args.arm and OFFICIAL_NO_MOCK))
         _webui_settings = ModelSwitch()
         log.info("调试台附加章节已就绪: 流程 / 通讯 / 完整过程 / 设置")
     except Exception as e:
@@ -1319,10 +1321,13 @@ def cmd_web(args):
         def log_message(self, *a):
             pass
 
-        def _send(self, b, ctype, code=200):
+        def _send(self, b, ctype, code=200, headers=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
+            if headers:
+                for k, v in headers.items():
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(b)
 
@@ -1570,6 +1575,17 @@ def cmd_web(args):
                 d["running"] = _webui_flow.running()
                 d["screen_seq"] = _screen_snapshot()[2]
                 self._json(d)
+            elif _webui_flow is not None and u.path == "/api/run/slot_image":
+                try:
+                    slot = int(q.get("slot", ""))
+                except (TypeError, ValueError):
+                    self.send_error(404)
+                    return
+                data = _webui_flow.get_slot_image(slot) if 1 <= slot <= 6 else None
+                if not data:
+                    self.send_error(404)
+                else:
+                    self._send(data, "image/jpeg", headers={"Cache-Control": "no-store"})
             elif _wpages is not None and u.path == "/settings":
                 h = _wpages.page("/settings")
                 if h:
@@ -1719,6 +1735,8 @@ def cmd_web(args):
                 self._json(_webui_flow.start_full(self._body()))
             elif _webui_flow is not None and u == "/api/run/stop":
                 self._json(_webui_flow.stop_full())
+            elif _webui_flow is not None and u == "/api/run/restart":
+                self._json(_webui_flow.restart_full(self._body()))
             elif _webui_flow is not None and u == "/api/run/precheck":
                 self._json(_webui_flow.refresh_precheck())
             elif _webui_flow is not None and u == "/api/run/estop":

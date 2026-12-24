@@ -13,19 +13,26 @@ import threading
 import time
 
 DEFAULT_HINT = "默认用 MockSTM32 + 合成相机离线联调; 接真机前先在通讯调试页连接。"
+OFFICIAL_HINT = "启动方式: ./is.sh web --arm（自动连接下位机与相机；本页即正式比赛执行界面）"
+OFFICIAL_NO_MOCK_ERR = "下位机未连接（正式模式不使用 Mock），请检查串口后在通讯调试页重连，或重启 ./is.sh web --arm"
 
 
 class FlowDebug:
     def __init__(self, svc, client=None, target_to_dict=None, controller_timeout=12.0,
-                 screen_client=None):
+                 screen_client=None, allow_mock=True):
         # 12s 与比赛控制器默认 SORT_TIMEOUT_S=12.0 对齐; 该值会编码成 MOVE 帧的 timeout_ms。
         self.svc = svc
         self.client = client
         self.t2d = target_to_dict or (lambda t: {"label": getattr(t, "label", "")})
         self.controller_timeout = float(controller_timeout)
+        self.allow_mock = bool(allow_mock)
+        self.default_hint = DEFAULT_HINT if self.allow_mock else OFFICIAL_HINT
         # 物理屏大屏客户端 (x5_remote :8756); 由调用方注入, 未注入时不影响调试台本身
         self.screen = screen_client
         self.screen_image_path = ""
+        self.slot_images = {}
+        self._run_id = 0
+        self._shot_n = 0
         from UI.planner import SorterPlanner
         self.planner = SorterPlanner()
         self.targets = []
@@ -38,11 +45,13 @@ class FlowDebug:
         self.total_done = 0
         self.elapsed_s = 0.0
         self.state = "standby"
-        self.hint = DEFAULT_HINT
+        self.hint = self.default_hint
         self.precheck = []
         self.precheck_ok = True
         self.precheck_summary = ""
         self._lock = threading.RLock()
+        self._start_lock = threading.Lock()
+        self._restart_lock = threading.Lock()
         self._controller = None
         self._virtual_gate = None
         self._virtual_client = None
@@ -113,6 +122,8 @@ class FlowDebug:
             return False
         if getattr(c, "is_connected", False):
             return True
+        if not self.allow_mock:
+            return False
         try:
             if c.connect_mock():
                 self._ev("下位机未连接, 已自动用 MockSTM32 模拟 (真机请在通讯调试页连接)")
@@ -121,6 +132,20 @@ class FlowDebug:
         except Exception as e:
             self._ev("Mock 连接失败: %s" % e, "error")
         return False
+
+    def get_slot_image(self, slot):
+        if type(slot) is not int or not (1 <= slot <= 6):
+            return None
+        with self._lock:
+            entry = self.slot_images.get(slot)
+            path = entry.get("path") if isinstance(entry, dict) else None
+        if not path or not isinstance(path, str):
+            return None
+        try:
+            with open(path, "rb") as fh:
+                return fh.read()
+        except Exception:
+            return None
 
     def _pick_authority(self):
         """Use the simulation gate only for the mock device connection."""
@@ -216,7 +241,9 @@ class FlowDebug:
         body = body or {}
         strict = bool(body.get("strict"))
         if not self._ensure_client():
-            return {"ok": False, "error": "未连接下位机 (先在通讯调试页连接, 或直接点执行自动用 Mock)"}
+            return {"ok": False, "error": (
+                OFFICIAL_NO_MOCK_ERR if not self.allow_mock
+                else "未连接下位机 (先在通讯调试页连接, 或直接点执行自动用 Mock)")}
         if (self._virtual_gate is None or self._virtual_client is not self.client) and getattr(
                 self.client, "is_mock", False) is True and getattr(self.client, "is_connected", False):
             self.scan()
@@ -258,8 +285,10 @@ class FlowDebug:
             self._ev("提示：%s（已放行继续执行）" % reason, "warn")
         x, y = chosen.x_mm, chosen.y_mm
         self.client.motion_calib_path = getattr(self.svc.calibrator, "config_path", None)
+        slot_ok = False
         try:
             slot = int(self.planner.slot_for(chosen))
+            slot_ok = True
         except Exception:
             slot = 0
         self._ev("执行: %s -> %d 号盒 (%.1f, %.1f)" % (getattr(chosen, "label", ""), slot + 1, x, y))
@@ -320,6 +349,10 @@ class FlowDebug:
             seq = self.total_done if self._full_active else self.total_done + 1
             name = getattr(chosen, "label", "") or getattr(chosen, "color", "")
             shot = self._save_shot(chosen, seq)
+            if shot and slot_ok and 0 <= slot <= 5:
+                with self._lock:
+                    self._shot_n += 1
+                    self.slot_images[slot + 1] = {"path": shot, "ver": self._shot_n}
             self._screen_push(seq, name, seq, shot, stage="分拣中",
                               color=getattr(chosen, "color", ""), wait=True)
         self.last_result = d
@@ -329,7 +362,8 @@ class FlowDebug:
 
     def shake(self):
         if not self._ensure_client():
-            return {"ok": False, "error": "未连接下位机"}
+            return {"ok": False, "error": (
+                OFFICIAL_NO_MOCK_ERR if not self.allow_mock else "未连接下位机")}
         try:
             self._ctrl().shake_tray()
         except Exception as e:
@@ -342,6 +376,7 @@ class FlowDebug:
         with self._lock:
             self.planner = SorterPlanner()
             self.targets = []
+            self.scan_stat = None
             self.last_result = None
             self.events = []
             self.items = []
@@ -349,12 +384,16 @@ class FlowDebug:
             self.elapsed_s = 0.0
             self.scan_n = 0
             self.state = "standby"
-            self.hint = DEFAULT_HINT
+            self.hint = self.default_hint
             self.precheck = []
             self.precheck_ok = True
             self.precheck_summary = ""
+            self.slot_images = {}
+            self._virtual_gate = None
+            self._virtual_client = None
             self._t0 = time.time()
             self._run_t0 = None
+            self._run_id += 1
             self._stop = True
             self._full_active = False
             self.screen_image_path = ""
@@ -363,12 +402,13 @@ class FlowDebug:
         return {"ok": True}
 
     # ---------------------------------------------------------------- 完整流程
-    def start_full(self, body=None):
+    def _start_full_locked(self, body=None):
         body = body or {}
         if self.running():
             return {"ok": False, "error": "完整流程已在运行"}
         if not self._ensure_client():
-            return {"ok": False, "error": "未连接下位机"}
+            return {"ok": False, "error": (
+                OFFICIAL_NO_MOCK_ERR if not self.allow_mock else "未连接下位机")}
         try:
             max_items = int(body.get("max_items") or 20)
         except (TypeError, ValueError):
@@ -377,20 +417,76 @@ class FlowDebug:
         with self._lock:
             self._stop = False
             self._full_active = True
-            self.items = []
-            self.total_done = 0
-            self.elapsed_s = 0.0
-            self._run_t0 = time.time()
+            done = self.total_done
+            self._run_t0 = time.time() - self.elapsed_s
             self.state = "running"
-            self.hint = "完整流程运行中 (最多 %d 件)" % max_items
+            if done == 0:
+                self.hint = "完整流程运行中 (最多 %d 件)" % max_items
+                self._ev("===== 开始完整流程 (最多 %d 件) =====" % max_items)
+            else:
+                self.hint = "完整流程继续运行中 (已完成 %d 件, 本次最多再分 %d 件)" % (done, max_items)
+                self._ev("===== 继续完整流程 (已完成 %d 件, 本次最多再分 %d 件) =====" % (done, max_items))
             self.last_result = None
-            self.screen_image_path = ""
-            self._ev("===== 开始完整流程 (最多 %d 件) =====" % max_items)
-        self._screen_push(0, "开始分拣", 0, stage="分拣中")
-        self._run_thread = threading.Thread(target=self._full_loop, args=(max_items,),
-                                             name="FlowFull", daemon=True)
-        self._run_thread.start()
+            scr_img = self.screen_image_path
+        self._screen_push(done, "开始分拣" if done == 0 else "继续分拣", done,
+                          scr_img, stage="分拣中")
+        t = threading.Thread(target=self._full_loop, args=(max_items,),
+                             name="FlowFull", daemon=True)
+        self._run_thread = t
+        t.start()
         return {"ok": True}
+
+    def start_full(self, body=None):
+        with self._start_lock:
+            return self._start_full_locked(body)
+
+    def restart_full(self, body=None):
+        if not self._restart_lock.acquire(blocking=False):
+            return {"ok": False, "error": "正在重新开始，请勿重复点击"}
+        try:
+            if not self.allow_mock and not (
+                    self.client is not None and getattr(self.client, "is_connected", False)):
+                return {"ok": False, "error": OFFICIAL_NO_MOCK_ERR}
+            with self._lock:
+                old_thread = self._run_thread
+                is_alive = bool(old_thread is not None and old_thread.is_alive())
+                if is_alive:
+                    self._stop = True
+            if is_alive:
+                timeout = min(self.controller_timeout + 2.0, 15.0)
+                old_thread.join(timeout=timeout)
+                if old_thread.is_alive():
+                    return {"ok": False, "error": "上一轮机械臂动作尚未结束，请稍后再试或先点击急停"}
+            with self._start_lock:
+                if self.running():
+                    return {"ok": False, "error": "上一轮机械臂动作尚未结束，请稍后再试或先点击急停"}
+                from UI.planner import SorterPlanner
+                with self._lock:
+                    self.planner = SorterPlanner()
+                    self.targets = []
+                    self.scan_stat = None
+                    self.last_result = None
+                    self.events = []
+                    self.items = []
+                    self.total_done = 0
+                    self.elapsed_s = 0.0
+                    self.scan_n = 0
+                    self.precheck = []
+                    self.precheck_ok = True
+                    self.precheck_summary = ""
+                    self.slot_images = {}
+                    self.screen_image_path = ""
+                    self._virtual_gate = None
+                    self._virtual_client = None
+                    self._t0 = time.time()
+                    self._run_t0 = None
+                    self._run_id += 1
+                    self.state = "standby"
+                    self.hint = self.default_hint
+                    self._ev("已执行刷新重新开始：缓存、计数、大屏状态与告警已清零（无需重启 ./is.sh web --arm）")
+                return self._start_full_locked(body)
+        finally:
+            self._restart_lock.release()
 
     def _full_loop(self, max_items):
         result = "完成"
@@ -486,12 +582,15 @@ class FlowDebug:
                 "events": list(self.events[-80:]),
                 "connected": bool(self.client and getattr(self.client, "is_connected", False)),
                 "mock": bool(self.client and getattr(self.client, "is_mock", False)),
+                "allow_mock": self.allow_mock,
                 "running": self.running(),
                 "state": self.state,
                 "hint": self.hint,
                 "elapsed_s": elapsed,
                 "total_done": self.total_done,
                 "items": list(self.items[-40:]),
+                "slot_images": {str(k): v["ver"] for k, v in self.slot_images.items()},
+                "run_id": self._run_id,
                 "precheck": list(self.precheck),
                 "precheck_ok": self.precheck_ok,
                 "precheck_summary": self.precheck_summary,
