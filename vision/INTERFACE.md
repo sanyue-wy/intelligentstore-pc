@@ -275,6 +275,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | 键 | 类型 | 说明 |
 |---|---|---|
 | `color_names` | `{颜色: 中文名}` | 大屏色名 |
+| `class_aliases` | `{源类名: 目标类名}`，可选 | 检测层把源类别归并到目标类别（如 `hemisphere`/`cone`→`sphere`、`triangular_prism`→`tetrahedron`）；模型索引不变 |
 | `classes[]` | 数组 | 每项 `id`、`name`、`shape_cn`、`color`、`height_mm`、`model_color` |
 | `classes[].thin_wall` | `bool`，可选 | 薄壁/空心件 |
 | `classes[].proj_h_mm` | `float`，可选 | 投影平面高度；填了优先于 `height_mm × 系数` |

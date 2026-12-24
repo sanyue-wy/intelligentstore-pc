@@ -1,22 +1,26 @@
 {
   "names": [
-    "tetrahedron",
-    "hollow_cube",
+    "cube",
+    "hexagonal_prism",
     "cylinder",
-    "regular_hexagonal_prism",
+    "cuboid",
+    "quadrangular_pyramid",
+    "tetrahedron",
     "triangular_prism",
-    "triangular_pyramid",
     "hemisphere",
-    "cone"
+    "cone",
+    "pentagonal_prism",
+    "rectangular_prism",
+    "sphere"
   ],
   "imgsz": [
     480,
     640
   ],
-  "source_sha256": "1f58417fa11a61ad",
-  "source_pt": "model.pt",
-  "created": "2026-12-05T21:48:06",
+  "source_sha256": "39924356b829aeb8",
+  "source_pt": "best.pt",
+  "created": "2026-12-20T03:17:09",
   "layout": "6head cls,bbox NHWC",
   "input": "nv12 (bin) / rgb float (onnx)",
-  "imported_bin_sha256": "6cdfa8794d83d8f96d323e3d33cfc11fe9f95fe535f44c2d24f8b4267c0f8b09"
+  "imported_bin_sha256": "7b1ed6db64c2a359ddb892281f387d48605f1085eb07aec9f1a3b51419047eb3"
 }

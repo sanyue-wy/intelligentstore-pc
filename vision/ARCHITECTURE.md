@@ -104,6 +104,7 @@ YoloEngine.infer
   → BPU / ONNX / ultralytics 推理
   → DFL/sigmoid 后处理、类无关 NMS（agnostic_nms=True）
   → Detection（原图像素坐标）
+  → class_aliases 归并：classes.json 指定源类别 → 目标类别（同步名称与 cls_id）
 _keep 过滤：min_area_px / max_area_px / edge_margin_px / ROI 多边形
 _build_target:
   refine=True → GrabCut（大框先缩到约 128px）→ 掩膜质心 + minAreaRect 角度
@@ -176,13 +177,14 @@ _build_target:
 - 配置优先级不能反转：环境变量 > 配置文件 > 默认值。
 - 相机掉线时 `scan()` 必须返回 `([], None)` 并继续后台重连，不能抛异常。
 - `classes.json` 的类别以模型类名为键；不能用 `id` 直接查 `class_meta`。
+- 类别归并只改检测层输出（`name`/`cls_id`），不改模型 manifest 的模型类别索引；`classes.json` 的 `class_aliases` 是唯一开关。
 - 不把 `model_color` 当成最终颜色（`color.source=hsv` 时它只用于冲突检测）。
 
 ## 7. 失败模式与处理
 
 | 失败 | 处理 |
 |---|---|
-| 相机打不开/读帧失败 | `FrameGrabber` 指数退避重开，上限 5 秒；`last_error` 进心跳与自检 |
+| 相机打不开/读帧失败 | `FrameGrabber` 指数退避重开，上限 5 秒；`last_error` 进自检 |
 | 相机长时间无新帧 | 超过 `stale_s=2.0` 判掉线，关闭重开 |
 | 模型未就绪 | `YoloWorkpieceDetector` 退回 HSV `_hsv_fallback`，`self_check` 记 `problems` |
 | 推理异常 | `_infer()` 捕获，本帧返回 `[]`，不拖垮采集线程 |

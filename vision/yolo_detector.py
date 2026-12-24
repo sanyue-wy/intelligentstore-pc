@@ -131,6 +131,23 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             name = c.get("name") or (_names[i] if isinstance(i, int) and 0 <= i < len(_names) else None)
             if name:
                 self.class_meta[name] = c
+        self._class_ids: Dict[str, int] = {str(n): i for i, n in enumerate(_names)}
+        for c in self.meta.get("classes", []):
+            name, cid = c.get("name"), c.get("id")
+            if name and isinstance(cid, int) and str(name) not in self._class_ids:
+                self._class_ids[str(name)] = cid
+        self.class_aliases: Dict[str, str] = {}
+        raw_aliases = self.meta.get("class_aliases")
+        if isinstance(raw_aliases, dict):
+            for src, dst in raw_aliases.items():
+                src, dst = str(src), str(dst)
+                if not src or not dst or src == dst:
+                    continue
+                if src not in self.class_meta or dst not in self.class_meta:
+                    logger.warning("class_aliases 忽略无效映射 %s -> %s (源/目标不在 classes.json 类别中)",
+                                   src, dst)
+                    continue
+                self.class_aliases[src] = dst
         self.refine = bool(det_cfg.get("refine", True)) if refine is None else refine
         self.decode_qr_enabled = bool(det_cfg.get("decode_qr", True))
         # A4 信息维度: require_info=true 时 info 解不出必须是 "unknown" 并压置信度触发抖料
@@ -481,6 +498,21 @@ class YoloWorkpieceDetector(WorkpieceDetector):
     def using_yolo(self) -> bool:
         return self._engine_ready()
 
+    def _apply_class_alias(self, d: Detection) -> Detection:
+        """classes.json class_aliases: 把模型原始类别归并到目标类别 (保留模型索引)。"""
+        target = self.class_aliases.get(d.name)
+        if not target or target == d.name:
+            return d
+        target_id = self._class_ids.get(target)
+        try:
+            d.name = target
+            if target_id is not None:
+                d.cls_id = int(target_id)
+            return d
+        except AttributeError:
+            return Detection(int(target_id) if target_id is not None else d.cls_id,
+                             target, d.conf, d.x1, d.y1, d.x2, d.y2)
+
     def _infer(self, frame: np.ndarray) -> List[Detection]:
         """
         调用引擎并兜底异常。
@@ -510,6 +542,7 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         except Exception as e:
             logger.error("推理引擎异常, 本帧按无目标处理: %s", e, exc_info=True)
             return []
+        dets = [self._apply_class_alias(d) for d in dets]
         kept, rej = [], {}
         for d in dets:
             # 契约是 Detection (普通 dataclass); 对第三方只读对象兜底, 不让附加诊断把推理带崩

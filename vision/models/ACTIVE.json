@@ -1,8 +1,8 @@
 {
-  "id": "6cdfa879",
-  "sha256": "6cdfa8794d83d8f96d323e3d33cfc11fe9f95fe535f44c2d24f8b4267c0f8b09",
-  "promoted_at": "2026-12-06T14:05:52+08:00",
-  "backup_id": "20261206-140551",
+  "id": "7b1ed6db",
+  "sha256": "7b1ed6db64c2a359ddb892281f387d48605f1085eb07aec9f1a3b51419047eb3",
+  "promoted_at": "2026-12-20T03:59:23+08:00",
+  "backup_id": "20261220-035923",
   "bin": "model.bin",
   "onnx": "model.onnx"
 }

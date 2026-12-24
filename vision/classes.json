@@ -11,22 +11,27 @@
     "white": "",
     "gray": ""
   },
+  "class_aliases": {
+    "hemisphere": "sphere",
+    "cone": "sphere",
+    "triangular_prism": "tetrahedron"
+  },
   "classes": [
     {
-      "shape_cn": "tetrahedron",
+      "shape_cn": "cube",
       "height_mm": 30,
       "thin_wall": false,
-      "shape_display_cn": "四面体",
+      "shape_display_cn": "正方体",
       "id": 0,
-      "name": "tetrahedron"
+      "name": "cube"
     },
     {
-      "shape_cn": "hollow_cube",
+      "shape_cn": "hexagonal_prism",
       "height_mm": 30,
-      "thin_wall": true,
-      "shape_display_cn": "镂空立方体",
+      "thin_wall": false,
+      "shape_display_cn": "六棱柱",
       "id": 1,
-      "name": "hollow_cube"
+      "name": "hexagonal_prism"
     },
     {
       "shape_cn": "cylinder",
@@ -37,35 +42,43 @@
       "name": "cylinder"
     },
     {
-      "shape_cn": "regular_hexagonal_prism",
+      "shape_cn": "cuboid",
       "height_mm": 30,
       "thin_wall": false,
-      "shape_display_cn": "正六棱柱",
+      "shape_display_cn": "长方体",
       "id": 3,
-      "name": "regular_hexagonal_prism"
+      "name": "cuboid"
+    },
+    {
+      "shape_cn": "quadrangular_pyramid",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "四棱锥",
+      "id": 4,
+      "name": "quadrangular_pyramid"
+    },
+    {
+      "shape_cn": "tetrahedron",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "四面体",
+      "id": 5,
+      "name": "tetrahedron"
     },
     {
       "shape_cn": "tri_prism",
       "height_mm": 30,
       "thin_wall": false,
       "shape_display_cn": "三棱柱",
-      "id": 4,
+      "id": 6,
       "name": "triangular_prism"
-    },
-    {
-      "shape_cn": "triangular_pyramid",
-      "height_mm": 30,
-      "thin_wall": false,
-      "shape_display_cn": "三棱锥",
-      "id": 5,
-      "name": "triangular_pyramid"
     },
     {
       "shape_cn": "hemisphere",
       "height_mm": 30,
       "thin_wall": false,
       "shape_display_cn": "半球",
-      "id": 6,
+      "id": 7,
       "proj_h_mm": 4.0,
       "name": "hemisphere"
     },
@@ -74,51 +87,81 @@
       "height_mm": 30,
       "thin_wall": false,
       "shape_display_cn": "圆锥",
-      "id": 7,
+      "id": 8,
       "proj_h_mm": 4.0,
       "name": "cone"
+    },
+    {
+      "shape_cn": "pentagonal_prism",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "五棱柱",
+      "id": 9,
+      "name": "pentagonal_prism"
+    },
+    {
+      "shape_cn": "rectangular_prism",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "矩形棱柱",
+      "id": 10,
+      "name": "rectangular_prism"
+    },
+    {
+      "shape_cn": "sphere",
+      "height_mm": 30,
+      "thin_wall": false,
+      "shape_display_cn": "球体",
+      "id": 11,
+      "name": "sphere"
     }
   ],
   "hsv": {
-    "black_v_max": 60,
+    "black_v_max": 120,
     "white_s_max": 45,
     "white_v_min": 80,
     "hue_bins": [
       [
         "red",
         0,
-        12
+        10
       ],
       [
         "yellow",
-        13,
-        67
+        11,
+        46
+      ],
+      [
+        "green",
+        47,
+        91
       ],
       [
         "blue",
-        68,
-        148
+        92,
+        146
       ],
       [
         "red",
-        149,
+        147,
         179
       ]
     ],
-    "_标定": "本次 10 点; 更新: blue; 沿用: red, yellow",
-    "imaging_fp": "631d015b9ccc",
+    "_标定": "本次 8 点; 更新: red; 沿用: blue, green, yellow",
+    "imaging_fp": "b8a2969c03c2",
     "_centers": {
       "yellow": 22,
-      "red": 3,
-      "blue": 113
+      "blue": 113,
+      "green": 70,
+      "red": 179
     },
     "_updated": [
-      "blue"
+      "red"
     ],
     "correction_domain": {
       "domain": "global",
       "map_id": null,
-      "domain_key": "{\"camera\": {\"device\": 0, \"exposure_us\": 7800, \"fourcc\": \"MJPG\", \"fps\": 30, \"gain_db\": 12, \"height\": 480, \"loop\": true, \"path\": \"\", \"preview_wb\": {\"blue_gain\": 1.0, \"green_gain\": 1.0, \"red_gain\": 1.0}, \"serial\": \"\", \"stale_s\": 2.0, \"swap_rb\": false, \"type\": \"uvc\", \"wb_kelvin\": 3800, \"width\": 640}, \"global\": {\"wb_brightness_min\": 150, \"wb_enabled\": true, \"wb_gain_max\": 1.4, \"wb_gain_min\": 0.7, \"wb_min_pixels\": 200, \"wb_saturation_max\": 70}, \"map_id\": null, \"mode\": \"global\", \"settings\": {\"cols\": 8, \"enabled\": false, \"frames\": 25, \"gain_max\": 1.15, \"gain_min\": 0.85, \"max_temporal_cv\": 0.04, \"min_fraction\": 0.2, \"min_frame_fraction\": 0.8, \"min_pixels\": 40, \"min_valid_fraction\": 0.75, \"rows\": 8, \"s_max\": 70, \"strength\": 0.5, \"v_max\": 245, \"v_min\": 150}, \"signature\": null}",
+      "domain_key": "{\"camera\": {\"device\": 0, \"exposure_us\": 7800, \"fourcc\": \"MJPG\", \"fps\": 30, \"gain_db\": 12, \"height\": 480, \"loop\": true, \"path\": \"\", \"preview_wb\": {\"blue_gain\": 1.0, \"green_gain\": 1.0, \"red_gain\": 1.0}, \"serial\": \"\", \"stale_s\": 2.0, \"swap_rb\": false, \"type\": \"uvc\", \"wb_kelvin\": 5900, \"width\": 640}, \"global\": {\"wb_brightness_min\": 150, \"wb_enabled\": true, \"wb_gain_max\": 1.4, \"wb_gain_min\": 0.7, \"wb_min_pixels\": 200, \"wb_saturation_max\": 70}, \"map_id\": null, \"mode\": \"global\", \"settings\": {\"cols\": 8, \"enabled\": false, \"frames\": 25, \"gain_max\": 1.15, \"gain_min\": 0.85, \"max_temporal_cv\": 0.04, \"min_fraction\": 0.2, \"min_frame_fraction\": 0.8, \"min_pixels\": 40, \"min_valid_fraction\": 0.75, \"rows\": 8, \"s_max\": 70, \"strength\": 0.5, \"v_max\": 245, \"v_min\": 150}, \"signature\": null}",
       "color_domain": null
     }
   }

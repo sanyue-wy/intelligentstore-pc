@@ -550,6 +550,106 @@ class TestClassMeta(unittest.TestCase):
 import unittest.mock
 
 
+class TestClassAliases(unittest.TestCase):
+    """class_aliases: hemisphere/cone -> sphere, triangular_prism -> tetrahedron."""
+
+    NAMES = ["tetrahedron", "triangular_prism", "hemisphere", "sphere", "cone"]
+    META = {
+        "class_aliases": {
+            "hemisphere": "sphere",
+            "cone": "sphere",
+            "triangular_prism": "tetrahedron",
+        },
+        "color_names": {"red": "红色"},
+        "hsv": {"black_v_max": 60, "white_s_max": 45, "white_v_min": 150,
+                "hue_bins": [["red", 0, 10], ["red", 170, 179],
+                             ["green", 40, 80], ["blue", 100, 130]]},
+        "classes": [
+            {"id": 0, "name": "tetrahedron", "shape_cn": "tetrahedron",
+             "shape_display_cn": "四面体", "height_mm": 30, "color": None},
+            {"id": 1, "name": "triangular_prism", "shape_cn": "tri_prism",
+             "shape_display_cn": "三棱柱", "height_mm": 30, "color": None},
+            {"id": 2, "name": "hemisphere", "shape_cn": "hemisphere",
+             "shape_display_cn": "半球", "height_mm": 30, "proj_h_mm": 4.0, "color": None},
+            {"id": 3, "name": "sphere", "shape_cn": "sphere",
+             "shape_display_cn": "球体", "height_mm": 30, "color": None},
+            {"id": 4, "name": "cone", "shape_cn": "cone",
+             "shape_display_cn": "圆锥", "height_mm": 30, "proj_h_mm": 4.0, "color": None},
+        ],
+    }
+
+    class _StubEngine:
+        def __init__(self, names, dets):
+            self.class_names = list(names)
+            self.is_ready = True
+            self.last_error = ""
+            self._dets = dets
+
+        def describe(self):
+            return "stub-alias-engine"
+
+        def infer(self, frame):
+            from vision.interfaces import Detection
+            return [Detection(d.cls_id, d.name, d.conf, d.x1, d.y1, d.x2, d.y2)
+                    for d in self._dets]
+
+    def _setup(self):
+        import json
+        import os
+        import tempfile
+        from vision.config import load_vision_config
+        from vision.interfaces import Detection
+        from vision.yolo_detector import YoloWorkpieceDetector
+
+        tmp = tempfile.mkdtemp(prefix="class_alias_")
+        meta_path = os.path.join(tmp, "classes.json")
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(self.META, f, ensure_ascii=False, indent=2)
+        cfg_path = os.path.join(tmp, "vision_config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump({"color": {"source": "hsv"},
+                       "detect": {"refine": False, "decode_qr": False, "min_area_px": 0},
+                       "record": {"enabled": False}}, f, ensure_ascii=False, indent=2)
+        cfg = load_vision_config(cfg_path)
+        dets = [
+            Detection(2, "hemisphere", 0.9, 100, 100, 200, 200),
+            Detection(4, "cone", 0.8, 300, 100, 400, 200),
+            Detection(1, "triangular_prism", 0.7, 100, 300, 200, 400),
+        ]
+        frame = np.full((480, 640, 3), 40, np.uint8)
+        frame[100:200, 100:200] = (0, 0, 255)
+        frame[100:200, 300:400] = (0, 0, 255)
+        frame[300:400, 100:200] = (0, 0, 255)
+        det = YoloWorkpieceDetector(
+            engine=self._StubEngine(self.NAMES, dets), meta_path=meta_path, config=cfg)
+        return det, frame
+
+    def test_aliases_remap_class_name_and_id(self):
+        det, frame = self._setup()
+        out = det._infer(frame)
+        self.assertEqual(len(out), 3)
+        self.assertEqual({(d.name, d.cls_id) for d in out},
+                         {("sphere", 3), ("tetrahedron", 0)})
+
+    def test_aliases_apply_to_detected_targets(self):
+        det, frame = self._setup()
+        targets = det.detect(frame)
+        self.assertEqual(len(targets), 3)
+        by_pos = {(t.bbox[0], t.bbox[1]): t for t in targets}
+        for pos in ((100, 100), (300, 100)):
+            t = by_pos[pos]
+            self.assertEqual(t.shape, "sphere")
+            self.assertEqual(t.class_name, "sphere")
+            self.assertEqual(t.category, "sphere|red|")
+            self.assertEqual(t.label, "红色球体")
+            self.assertEqual(t.diagnostics["proj_h_mm"], 18.0)
+        prism = by_pos[(100, 300)]
+        self.assertEqual(prism.shape, "tetrahedron")
+        self.assertEqual(prism.class_name, "tetrahedron")
+        self.assertEqual(prism.category, "tetrahedron|red|")
+        self.assertEqual(prism.label, "红色四面体")
+
+
 class TestColorArbitration(unittest.TestCase):
     """A1: category 第一段取 shape_cn (不再随模型类名颜色变) + model_color/HSV 冲突仲裁。
 
