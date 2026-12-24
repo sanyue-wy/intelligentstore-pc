@@ -14,34 +14,23 @@ cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
 
 ### 1. 更换模型的六步流程
 
-1. **导入**：在 `/settings` 上传受信任的训练 `.pt`。已有外部编译产物时，可直接上传 ZIP，根目录放 `model.bin`、`model.onnx`、`meta.json` 和可选 `report.json`。`meta.json` 必须包含有序 `names` 与 `[H,W]` 格式的 `imgsz`，导入需要 ONNX 校验依赖。
-2. **转换**：选择暂存文件，点「开始转换」。完整转换输出 `.bin` 和 ONNX，候选放在 `tools/build/candidates/<sha8>/`。ZIP 导入后直接进入类别审批。
-3. **类别审批**：核对类别顺序、形状键、高度、薄壁标记，以及新模型缺失的现役类别。保存修改，勾选核对差异后点击「批准」。
-4. **板端验证**：在有 BPU 运行库的 RDK X5 上执行。优先用回归集，再尝试难例集或扫描记录。可用待上线候选预览，逐框确认并将图像和标签加入数据集。页面显示一致率、100 帧平均/P95、FPS、峰值 RSS 和回归正确率。
-5. **上线**：检查确认框中的文件清单。上线会备份并成对替换模型与类别文件。手动执行 `./is.sh restart` 或点执行页「一键重启」。
-6. **观察 / 回滚**：在视觉页试扫。发现异常时选对应备份回滚，再次重启服务。回滚前也会备份当前版本。
-
-命令行等价操作（`ID` 和 `BACKUP_ID` 替换为实际值）：
+网页设置页已移除，请使用 `tools/model_cli.py`，完整步骤与退出码见 [`AI_MODEL_WORKFLOW.md`](AI_MODEL_WORKFLOW.md)。常用命令（`ID` 和 `BACKUP_ID` 替换为实际值）：
 
 ```bash
-./convert.sh tools/build/incoming/best.pt --candidate-only --calib tools/calib_images
-./convert.sh --import-candidate /path/to/candidate.zip
-./convert.sh --list-candidates
-./convert.sh --review-classes ID
-# 如需修改，复制 classes.proposed.json 到单独文件，编辑 classes，再提交
-./convert.sh --save-classes ID --classes-file reviewed.json
-./convert.sh --approve ID --confirm-diff
-./convert.sh --validate ID
-./convert.sh --promote ID
+python3 tools/model_cli.py status
+python3 tools/model_cli.py convert -- tools/build/incoming/best.pt --candidate-only --calib tools/calib_images
+python3 tools/model_cli.py import /path/to/candidate.zip
+python3 tools/model_cli.py inspect ID
+python3 tools/model_cli.py dataset capture --kind regression --recording <文件名> --labels '["类别A"]'
+python3 tools/model_cli.py approve ID --confirm-diff
+python3 tools/model_cli.py validate ID
+python3 tools/model_cli.py promote ID
 ./is.sh restart
-./convert.sh --list-backups
-./convert.sh --rollback BACKUP_ID
+python3 tools/model_cli.py rollback BACKUP_ID
 ./is.sh restart
 ```
 
-如果上线或回滚中断，导致调试台启动时提示模型事务尚未完成，在命令行用 `./convert.sh --list-backups` 查看备份列表。按 `vision/models/.staging/transaction.json` 中的 `backup_id` 执行 `./convert.sh --rollback BACKUP_ID`，恢复后再重启。
-
-比赛锁文件存在时，设置页写操作返回 409。转换命令默认生成候选，旧 `--deploy` 已停用。`require_board_validation=false` 只恢复只读门禁计算的旧判定，正式上线始终检查审批和板端实测。只有 ONNX 的候选可检查结构与类别，完整转换或导入 `.bin` 后才能完成板端验证。
+如果上线或回滚中断，按 `vision/models/.staging/transaction.json` 中的 `backup_id` 执行 `python3 tools/model_cli.py rollback BACKUP_ID`，恢复后再重启。比赛锁文件存在时，写操作会被底层拒绝。旧 `--deploy` 已停用。
 
 ### 2. 先看门禁，不编译不动文件
 
@@ -103,11 +92,9 @@ python3 tools/vision_tool.py regress --dir dataset/regression
 
 ```bash
 ./is.sh web
-cat tools/.web_token
-IS_WEB_TOKEN=123456 ./is.sh web
 ```
 
-浏览器打开 `http://<X5_IP>:8090`，口令为启动日志或 `tools/.web_token` 里的 6 位数字。比赛程序运行时会拒绝启动；先 `./is.sh race off` 或执行页停止，确需调试加 `--force`。HTTP 接口见 `webui/INTERFACE.md`。
+浏览器直接打开 `http://<X5_IP>:8090`（无需口令，仅限可信调试网络）。比赛程序运行时会拒绝启动；先 `./is.sh race off` 或执行页停止，确需调试加 `--force`。HTTP 接口见 `webui/INTERFACE.md`。
 
 ### 8. 镜头畸变 / 内参
 
@@ -165,7 +152,6 @@ python3 -m unittest tools.test_convert_model
 | ONNX 对拍一致率 < 95% | 导出补丁/输入尺寸不对 | 停止，把 `.pt` 和输出交维护者 |
 | 网页退出码 2 | 比赛程序正在运行 | `./is.sh race off` 或执行页停止；确需调试加 `--force` |
 | 网页打不开 | 监听了 `127.0.0.1` 或端口被占 | 用默认 `0.0.0.0`；换 `--port` |
-| 忘记网页口令 | 口令在文件/启动日志 | `cat tools/.web_token`，或 `IS_WEB_TOKEN=xxxx ./is.sh web` |
 | 采不到图 / 标定失败 | 相机离线、曝光/白平衡未锁 | 检查 `/dev/video0`；相机页锁定后重试 |
 | 转换很慢或重复全量转 | `--force` 会全量重转 | 去掉 `--force`；同一 `.pt` 会提示「已是最新」 |
 

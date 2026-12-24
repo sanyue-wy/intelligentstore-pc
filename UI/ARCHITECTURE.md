@@ -164,7 +164,7 @@ while not stop_round:
 8. `StartTrigger.fire` 在未 `arm` 或距 `arm` 不足 `0.3s` 时必须返回 `False`。
 9. `ScreenClient` 的任何网络失败不得向调用方抛异常。
 10. `RunReport` 的总线发布失败不得中断比赛。
-11. 比赛锁路径固定 `/tmp/is_competition.lock`；`tools/vision_tool.py`、`webui/settings.py`、`vision/gates.py` 都依赖它。
+11. 比赛锁路径固定 `/tmp/is_competition.lock`；`tools/vision_tool.py`、`tools/model_candidates.py`、`vision/gates.py` 都依赖它。
 12. 执行页端口默认 `8088`；`IS_RUN_PAGE_PORT=0` 时不得启动服务，但比赛流程继续。
 
 ## 7. 失败模式与处理

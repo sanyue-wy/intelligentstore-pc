@@ -48,7 +48,7 @@
 
 命令行只有三个门禁覆盖：`--calib-max` → `calib_max_images`，`--hard-cases` → `hard_cases_dir`，`--regression` → `regression_dir`。`cosine_min`、`consistency_min`、`calib_min_images` 没有同名命令行参数。
 
-`webui/settings.py` 也读写本文件的远程键（HTTP 路由见 `../webui/INTERFACE.md`）。`--setup-remote` 保存时保留所有非 `_` 键，因此门禁阈值不会丢。
+`--setup-remote` 保存时保留所有非 `_` 键，因此门禁阈值不会丢。模型管理 CLI 见下文 `5.7 model_cli.py` 及 `AI_MODEL_WORKFLOW.md`。
 
 ### 4.2 关联文件
 
@@ -58,12 +58,11 @@
 | `vision/calib_config.json.bak` | `set_tray_fixed.py` | 人工 | 写入前备份 |
 | `vision/classes.json` / `.bak` | `convert_model.py` `sync_classes()` | `vision` | 类别顺序跟模型；已有中文名/颜色/高度保留，新类补 `shape_cn`/`color`/`height_mm=30` |
 | `tools/data.yaml` | `convert_model.py` `sync_classes()` | `train.py` | 只重写 `names:` 段，顺序与模型一致 |
-| `tools/.web_token` | `vision_tool.py` | `vision_tool.py`、人工 | 6 位数字网页口令；`IS_WEB_TOKEN` 优先 |
 | `tools/.convert_ssh/id_ed25519` | `--setup-remote` | `convert_model.py` | 远程编译 SSH 私钥 |
 | `tools/build/<name>_bayese_<w>x<h>_nv12/` | `convert_model.py` | `convert_model.py` | 转换工作区：`model.onnx`、`config.yaml`、`calib_data/`、`bpu_model_output/`、日志 |
 | `vision/models/` | `convert_model.py`（判定通过后） | `vision` | `{name}_{w}x{h}.onnx`、`{prefix}.bin`、同名 `.json` 元数据 |
 | `vision/models/old/` | `convert_model.py` `retire_old_models()` | 人工 | 非当前 `.pt` 转出的旧 `.bin`/`.onnx` 和更早的 `.pt` |
-| `tools/build/incoming/` | `webui/settings.py` | `webui/settings.py` | 网页上传 `.pt` 的暂存区，绝不直接进 `vision/models/` |
+| `tools/build/incoming/` | 人工 / 外部 | `convert_model.py` | `.pt` 训练权重暂存区，绝不直接进 `vision/models/` |
 | `tools/calib_board_A4.pdf` | 仓库自带 / `--make-board` | 打印 | 12×8 内角点 A4 棋盘格 |
 
 ## 5. 命令行
@@ -142,13 +141,11 @@ python3 tools/vision_tool.py {web|check|capture|bench|regress} [选项]
 
 | 子命令 | 专属参数 | 行为 |
 |---|---|---|
-| `web` | `--port 8090`、`--host $IS_WEB_HOST`（默认 `0.0.0.0`）、`--no-auth`、`--arm`、`--snap-dir tools/calib_images`、`--cam-height 0`、`--force`、`--regress-dir dataset/regression` | 启动 :8090 调试台。比赛锁 `/tmp/is_competition.lock` 对应进程存活且无 `--force` 时拒绝启动，退出码 2。HTTP 路由见 `../webui/INTERFACE.md` |
+| `web` | `--port 8090`、`--host $IS_WEB_HOST`（默认 `0.0.0.0`）、`--no-auth`（已废弃，无作用）、`--arm`、`--snap-dir tools/calib_images`、`--cam-height 0`、`--force`、`--regress-dir dataset/regression` | 启动 :8090 无口令调试台（POST 强制同源校验，仅限可信调试网络）。比赛锁 `/tmp/is_competition.lock` 对应进程存活且无 `--force` 时拒绝启动，退出码 2。HTTP 路由见 `../webui/INTERFACE.md` |
 | `check` | `--images ""`、`-n 3` | 无 `--images`：自检 + 连续 `n` 次 `scan()`；有 `--images`：逐张识别，标注图写 `/tmp/vision_check` |
 | `capture` | `--out tools/calib_images`、`--interval 1.0`、`--count 100` | 每 `interval` 秒取一张新帧存 JPEG（质量 95），文件名 `YYYYmmdd_HHMMSS_%04d.jpg` |
 | `bench` | `-n 50` | 预热 3 次后测纯推理均值/P95，再测 3 次 `scan()` 平均耗时 |
 | `regress` | `--dir <ROOT>/dataset/regression` | 对目录内 `.jpg` 重新识别，与同名 `.json` 归档结果并排打印，标注图写 `<dir>/_latest` |
-
-网页口令优先级：`IS_WEB_TOKEN` > `tools/.web_token`；文件不存在时生成 6 位数字并保存。`--no-auth` 返回空口令。
 
 退出码：`0` 正常；`2` 比赛程序运行中启动 `web` 且未加 `--force`，或 argparse 参数错误。
 
@@ -189,13 +186,30 @@ python3 tools/vision_tool.py {web|check|capture|bench|regress} [选项]
 
 无命令行参数。固定超参：`yolov8s.pt`、`imgsz=640`、`epochs=200`、`batch=16`、`patience=50`、`hsv_h=0.0`、`hsv_s=0.35`、`hsv_v=0.35`、`degrees=180`、`translate=0.1`、`scale=0.3`、`shear=0.0`、`perspective=0.0005`、`flipud=0.5`、`fliplr=0.5`、`mosaic=1.0`、`close_mosaic=20`、`mixup=0.0`、`cos_lr=True`、`seed=0`。数据配置 `tools/data.yaml`。结束打印 `model.val()` 和下一步转换命令。
 
+### 5.7 `model_cli.py`
+
+AI 与命令行专用模型管理薄 CLI。除 `convert` 子命令外，所有子命令仅向 stdout 输出单个 JSON 对象（底层输出重定向至 stderr）。完整工作流与退出码见 [`AI_MODEL_WORKFLOW.md`](AI_MODEL_WORKFLOW.md)。
+
+| 子命令 | 说明 |
+|---|---|
+| `status` | 只读汇总现役模型、备份、候选、数据集统计、编译配置、比赛锁与板端环境 |
+| `import <zip>` | 校验并导入候选 ZIP 包 |
+| `inspect <cid>` | 查看类别、差异 `diff`、`revision` 与状态 |
+| `approve <cid> --confirm-diff [--classes-json P] [--reviewer N]` | 保存类别（可选）并带 `revision` 批准 |
+| `validate <cid> [--force]` | 子进程调用 `convert_model.py --validate`（门禁失败退出码 `3`） |
+| `promote <cid>` | 原子上线已验证候选并备份现役模型（无 `--force`） |
+| `rollback <backup_id>` | 回滚到指定备份 |
+| `delete <cid>` | 删除未上线候选 |
+| `dataset stats` | 查看回归/难例集统计与扫描记录文件名 |
+| `dataset capture --kind regression\|hard_cases (--recording NAME \| --image PATH) [--labels JSON] [--candidate CID]` | 无相机推理预览与可选 YOLO 标注保存 |
+| `convert -- <args...>` | 透传调用 `convert_model.py`（唯一非 JSON 子命令，自动设 `IS_SSH_BATCH=1`） |
+
 ## 6. 契约外但上层在用的属性
 
 | 路径 | 使用方 | 说明 |
 |---|---|---|
-| `tools/build/incoming/` | `webui/settings.py` | 网页上传 `.pt` 的暂存区；上传不直接写 `vision/models/` |
-| `tools/.web_token` | 浏览器书签、运维 | 网页口令文件；首次启动生成，重启不变 |
-| `tools/.convert_ssh/id_ed25519` | `webui/settings.py` | 远程编译机密钥目录 `SSH_DIR` |
+| `tools/build/incoming/` | `convert_model.py` / 人工 | `.pt` 训练权重暂存区；不直接写 `vision/models/` |
+| `tools/.convert_ssh/id_ed25519` | `convert_model.py` | 远程编译机密钥目录 `SSH_DIR` |
 | `tools/calib_board_A4.pdf` | 打印 | 一键校正用棋盘格 |
 
 ## 7. 不一致

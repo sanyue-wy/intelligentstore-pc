@@ -72,7 +72,7 @@ provision_intelligentstoring.sh
 
 - 不要 `docker build`；不要 `docker commit`。
 - 不要删除容器挂载：`/app`、`/dev`、`/tmp/.X11-unix`、`/root/.Xauthority`、日志目录、`/opt/hostbpu`。
-- 不要 `git clean -fdx`：会删除 `vision/calib_config.json`、`vision/models/`、`tools/.web_token`、`records/`、`deploy/.bpu_bridge.args`。
+- 不要 `git clean -fdx`：会删除 `vision/calib_config.json`、`vision/models/`、`records/`、`deploy/.bpu_bridge.args`。
 - 比赛期间不要开调试台（占 CPU、相机、串口，且赛规禁止遥控入口）。
 - `intelligentstoring.service` 的 `KillMode=process` 不要改成默认，避免停止服务时连带杀容器。
 

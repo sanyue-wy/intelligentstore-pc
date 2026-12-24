@@ -60,7 +60,6 @@ RDK X5 宿主上的容器、BPU 挂载、systemd、日志与运维脚本。对�
 | 文件 | 生成方 | 说明 |
 |---|---|---|
 | `deploy/.bpu_bridge.args` | `bpu_bridge.sh` | `docker run` 的 BPU 挂载参数；不存在时 provision 不含 BPU 挂载 |
-| `tools/.web_token` | 调试台首次启动 | 6 位网页口令 |
 
 ## 5. 命令行
 

@@ -62,7 +62,7 @@ UI/             比赛流程: run_competition / planner / controller / display_u
 communication/  下位机通讯
 tools/          convert_model / vision_tool / calib_intrinsics / train
 deploy/         provision / bpu_bridge / bpu_doctor / is_health / systemd
-webui/          统一网页调试台 (pages / flow_debug / comm_debug / settings / static)
+webui/          统一网页调试台 (pages / flow_debug / comm_debug / static)
 records/        运行时生成: scans/(每次扫描) runs/(每轮报告)
 ```
 
@@ -70,7 +70,7 @@ records/        运行时生成: scans/(每次扫描) runs/(每轮报告)
 
 ```bash
 for m in vision.test_vision vision.test_vision_gates \
-         communication.test_comm UI.test_ui webui.test_webui tools.test_convert_model; do
+         communication.test_comm UI.test_ui webui.test_webui webui.test_debug_http tools.test_convert_model tools.test_model_cli; do
   python3 -m unittest $m
 done
 # 无硬件全流程

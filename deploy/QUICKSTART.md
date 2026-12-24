@@ -8,7 +8,7 @@
 cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"
 BK=/root/is_field_backup_$(date +%F_%H%M%S).tgz
 tar czf "$BK" vision/calib_config.json vision/classes.json vision/models/ \
-  tools/.web_token records/ deploy/.bpu_bridge.args 2>/dev/null
+  records/ deploy/.bpu_bridge.args 2>/dev/null
 
 git status
 git fetch origin && git checkout main && git pull --ff-only
@@ -20,7 +20,7 @@ git fetch origin && git checkout main && git pull --ff-only
 bash -n is.sh start_competition.sh convert.sh deploy/*.sh && echo "shell OK"
 docker exec intelligentstoring bash -lc 'cd /app && python3 -m unittest \
   vision.test_vision vision.test_vision_gates \
-  communication.test_comm UI.test_ui webui.test_webui tools.test_convert_model'
+  communication.test_comm UI.test_ui webui.test_webui webui.test_debug_http tools.test_convert_model tools.test_model_cli'
 ```
 
 ### 3. 调试模式
@@ -28,7 +28,7 @@ docker exec intelligentstoring bash -lc 'cd /app && python3 -m unittest \
 ```bash
 ./is.sh web --arm        # 连下位机；不连用 ./is.sh web
 # Ctrl+C 结束本次网页进程；退出后容器不保留该调试服务
-# 浏览器 http://<板子IP>:8090；口令见启动日志或 tools/.web_token
+# 浏览器 http://<板子IP>:8090，无需口令
 ```
 
 ### 4. 比赛模式
