@@ -18,7 +18,7 @@
     * 点哪去哪 (--arm): 机械臂开到点击位置上方停住 0.8s 再取消 (不下潜不夹取), 肉眼验标定
     * 托盘: 白色区域或 HSV 黑线自动定位 + 托盘坐标系 (内框尺寸/外沿/参考点/机械臂轴向), 叠加显示检测结果
     * 畸变: 棋盘格逐张拍摄 + 计算内参; 或用托盘直边估计畸变; 可切换去畸变画面对比
-    * 标定/ROI: 点击画面加标定点 (托盘模式下作为参考点; --arm 时自动读取机械臂坐标), 手动 ROI
+    * 托盘/标定: 托盘定位 + 画面点选标定/参考点 (--arm 时自动读取机械臂坐标) + 折叠手动 ROI
     * 相机: 曝光/增益/白平衡滑块实时生效, 一键写回 vision_config.json
     * 颜色: 点选各色货物采样, 自动生成 classes.json 的 HSV 区间 (换灯光后 1 分钟重标)
     * 大屏: 按最近一次识别渲染比赛大屏画面 (与装置屏一致)
@@ -251,16 +251,13 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
 <div class="dim">预览与 Scan 共用；过滤框/原因仅显示最近一帧，不是 Scan 累计过滤列表。</div>
 <div id="roi_status"></div><div id="diag_status" class="hint"></div>
 <div id="msg"></div><div id="tb"></div></div>
-<div id="r"><div class="tabs"><button onclick="tab('st')" id="t_st" class="on">状态</button><button onclick="tab('cal')" id="t_cal">标定/ROI</button>
-<button onclick="tab('tray')" id="t_tray">托盘</button><button onclick="tab('dist')" id="t_dist">畸变</button>
+<div id="r"><div class="tabs"><button onclick="tab('st')" id="t_st" class="on">状态</button><button onclick="tab('tray')" id="t_tray">托盘/标定</button><button onclick="tab('dist')" id="t_dist">畸变</button>
 <button onclick="tab('cam')" id="t_cam">相机</button><button onclick="tab('col')" id="t_col">颜色</button>
 <button onclick="tab('scr')" id="t_scr">大屏</button><button onclick="tab('run')" id="t_run">复盘</button></div>
 <div class="pane on" id="p_st"><pre id="st"></pre>
  <b>点击画面</b>: 显示像素对应的机械臂坐标。<span id="gotobox"><br><label><input type="checkbox" id="goto"> 点哪去哪: 机械臂开到点击位置上方停住 (不夹取), 用来验标定</label>
  抓取高 <input type="number" id="gh" value="0" min="0" max="150" step="1" style="width:52px"> mm
  <span class="dim">(0 = 按托盘底面算; 点货物顶面时填实际抓取高度, 例如 30mm 货 × 0.6 = 18, 用来验高度投影)</span></span></div>
-<div class="pane" id="p_cal"><button id="bc" onclick="mode('calib')">标定模式</button><button id="br" onclick="mode('roi')">ROI 模式</button><span id="extra"></span>
- <p>标定: 托盘内均匀放 9 个标记, 逐个点击并输入机械臂坐标 (--arm 时自动读取当前位置)。ROI: 依次点击托盘轮廓。</p><b>标定点</b><div id="cp"></div></div>
 <div class="pane" id="p_tray"><p>托盘坐标系: 原点 = 画面左上方的内框角, +x 沿画面向右, +y 沿画面向下。画面里绿框 = 检测到的定位边界 (红 = 本帧没检测到), 青框 = 推算的内框, 红/绿箭头 = 托盘 +x/+y, 紫叉 = 参考点。</p>
  <label><input type="checkbox" id="tr_en"> 启用托盘模式</label> <label><input type="checkbox" id="tr_roi"> 托盘内框自动作 ROI</label>
  <label>定位方式 <select id="tr_loc"><option value="white_region">白色区域轮廓</option><option value="hsv_black_line">HSV 黑色定位线</option></select></label><br>
@@ -269,7 +266,9 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  镜头高 <input id="tr_ch" size="5"> mm (镜头光心到托盘底面的垂直高度; 和反算值差得多会报警)<br>
  机械臂 +X = <select id="tr_ax"><option>tray_x</option><option>-tray_x</option><option>tray_y</option><option>-tray_y</option></select>
  机械臂 +Y = <select id="tr_ay"><option>tray_y</option><option>-tray_y</option><option>tray_x</option><option>-tray_x</option></select> (≥2 个参考点时自动求, 此项忽略)<br>
- <b>参考点</b> (托盘坐标 → 机械臂坐标; 也可在「标定/ROI」页点击画面添加):<div id="tr_refs"></div>
+ <div style="border:1px solid #444;padding:6px;margin:6px 0"><b>画面点选标定</b> <button id="bc" onclick="mode('calib')">标定模式</button><span id="extra"></span>
+ <p style="margin:4px 0">标定: 托盘内均匀放 9 个标记, 逐个点击并输入机械臂坐标 (--arm 时自动读取当前位置)。</p><b>标定点</b><div id="cp"></div></div>
+ <b>参考点</b> (托盘坐标 → 机械臂坐标; 也可用上方『画面点选标定』点击画面添加):<div id="tr_refs"></div>
  托盘 x,y <input id="tr_rt" size="9" placeholder="20,30"> 机械臂 x,y <input id="tr_rr" size="9" placeholder="150,-20"> <button onclick="trref()">加参考点</button><br>
  <button onclick="trsave()">保存并应用</button><button onclick="trdet()">重新检测托盘</button><button onclick="trverify()">确认当前定位基准</button><button onclick="trk1(false)">用托盘直边估计畸变</button><button onclick="trk1(true)">估计并写入</button>
  <p><b>固定托盘 (托盘不动时推荐)</b>: 点「点四角」, 在画面上依次点托盘<b>内框底面</b>的四个角 (顺序随意), 点满 4 个自动保存, 之后不再自动检测托盘。
@@ -278,7 +277,11 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <button id="bfx" onclick="mode('corners')">点四角</button><button onclick="fxoff()">取消固定 (恢复自动检测)</button> <span id="fxst"></span><br>
  透视 <select id="tr_ps"><option value="auto">auto (按相机位姿, 斜看也准)</option><option value="off">off (旧公式)</option></select>
  焦距 <input id="tr_f" size="5" placeholder="自动"> px (一般留空)
- <pre id="trst"></pre></div>
+ <pre id="trst"></pre>
+ <details id="roi_details" style="margin-top:8px"><summary>手动 ROI（仅关闭『托盘内框自动作 ROI』时使用）</summary>
+ <button id="br" onclick="mode('roi')">ROI 模式</button><span id="extra_roi"></span>
+ <p>ROI: 依次点击托盘轮廓。</p>
+ </details></div>
 <div class="pane" id="p_dist"><p><b>一键校正 (推荐)</b>: <a href="/calib_board.pdf" target="_blank" style="color:#8cf">下载打印纸</a> (A4 棋盘格, 打印缩放无所谓), 平铺在托盘上 (尽量盖满托盘, 压平, 别反光) → 点「一键校正」, 几秒后自动写入并切到去畸变画面, 托盘边/格子线应变直。
  想更准: 把纸挪到画面另一侧/角落, 点「再拍一张叠加」(2~3 张就够)。不满意点「撤销」。</p>
  <button onclick="done(false)">一键校正</button><button onclick="done(true)">再拍一张叠加</button><button onclick="dundo()">撤销 (恢复上一次内参)</button><pre id="dost"></pre>
@@ -294,14 +297,6 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
  <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
  <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><pre id="camst"></pre>
- <section style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="pwb_title">
- <b id="pwb_title">镜像预览白平衡</b>
- <p class="dim">只调整普通镜像预览，不改相机传感器、颜色识别或推理输入图。RGB 增益 1.00 为原图，拖动后实时生效。</p>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">红 R 增益</label><input type="range" id="pwb_r" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_r','range')"><input type="number" id="pwb_rn" min="0.50" max="2.00" step="0.01" required aria-label="预览红色增益" style="width:88px" oninput="previewWbSync('pwb_r','number')"><span id="pwb_rv"></span></div>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">绿 G 增益</label><input type="range" id="pwb_g" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_g','range')"><input type="number" id="pwb_gn" min="0.50" max="2.00" step="0.01" required aria-label="预览绿色增益" style="width:88px" oninput="previewWbSync('pwb_g','number')"><span id="pwb_gv"></span></div>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">蓝 B 增益</label><input type="range" id="pwb_b" min="0.50" max="2.00" step="0.01" oninput="previewWbSync('pwb_b','range')"><input type="number" id="pwb_bn" min="0.50" max="2.00" step="0.01" required aria-label="预览蓝色增益" style="width:88px" oninput="previewWbSync('pwb_b','number')"><span id="pwb_bv"></span></div>
- <button type="button" onclick="previewWbReset()">重置为 1.00</button><button type="button" onclick="previewWbSave()">保存预览白平衡</button><span id="pwb_status"></span>
- </section>
  <section id="wbmap" style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="wm_title">
  <b id="wm_title">白基准空间地图</b>
  <p class="dim">将空白托盘底面划为网格，冻结当前光照下的局部增益。空间地图启用时优先于全局白基准；不匹配时不回退全局。请先锁定曝光、增益、相机白平衡并完成托盘标定。</p>
@@ -354,8 +349,8 @@ let M='view', roi=[], ARM=false;
 const $=id=>document.getElementById(id);
 async function J(u,o){let r=await fetch(u,o);return r.json()}
 function post(u,b){return J(u,{method:'POST',body:JSON.stringify(b||{})})}
-function tab(t){for(let k of ['st','cal','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
- if(t=='cam'){camget();previewWbGet();wbget();wbmapget(false)}if(t=='scr'){$('scrimg').src='/screen.png?'+Date.now();}if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
+function tab(t){for(let k of ['st','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
+ if(t=='cam'){camget();wbget();wbmapget(false)}if(t=='scr'){$('scrimg').src='/screen.png?'+Date.now();}if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
  $('tr_loc').value=d.cfg.locator||'white_region';
@@ -383,8 +378,9 @@ let FX=[];
 async function fxoff(){if(!confirm('取消固定托盘, 恢复自动检测?'))return;let d=await post('/api/tray/fixed',{off:true});$('trst').innerText=JSON.stringify(d,null,1);trget()}
 function mode(m){M=(M==m)?'view':m;roi=[];FX=[];$('bc').className=M=='calib'?'on':'';$('br').className=M=='roi'?'on':'';$('bfx').className=M=='corners'?'on':'';
  if(M=='corners')$('msg').innerText='依次点定位框的 4 个角 (顺序随意)';
- $('extra').innerHTML=M=='calib'?'<button onclick="csolve()">求解并保存</button><button onclick="cclear()">清空</button>':
- M=='roi'?'<button onclick="rsave()">保存 ROI</button><button onclick="rclear()">清除 ROI</button>':'';refresh()}
+ if(M=='roi'&&$('roi_details'))$('roi_details').open=true;
+ $('extra').innerHTML=M=='calib'?'<button onclick="csolve()">求解并保存</button><button onclick="cclear()">清空</button>':'';
+ $('extra_roi').innerHTML=M=='roi'?'<button onclick="rsave()">保存 ROI</button><button onclick="rclear()">清除 ROI</button>':'';refresh()}
 $('v').onclick=async e=>{let r=$('v').getBoundingClientRect();let k=$('v').naturalWidth/r.width;
  let u=Math.round((e.clientX-r.left)*k),v=Math.round((e.clientY-r.top)*k);
  if($('colmode').checked){let d=await post('/api/color/add',{u,v,color:$('cname').value});collist();$('msg').innerText=d.ok===false?('采样被阻止：'+(d.reason||d.error)):`采样 ${$('cname').value}: H=${d.h} S=${d.s} V=${d.v} 域=${d.domain} 地图=${d.map_id||'-'}`;return}
@@ -425,13 +421,6 @@ async function camget(){let c=await J('/api/camera');for(let k of [['exp','expos
 async function camset(save){let d=await post('/api/camera',{exposure_us:+$('exp').value,gain_db:+$('gain').value,wb_kelvin:+$('wb').value,save});$('camst').innerText=JSON.stringify(d,null,1)}
 function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=n.value===''?'自动':n.value}
 async function camsetOne(key,id){let n=$(id+'n');if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);$('camst').innerText=JSON.stringify(d,null,1)}
-let previewWbTimer = null;
-let previewWbQueue = Promise.resolve();
-async function previewWbGet(){let d=await J('/api/preview-wb');for(let c of [['r','red_gain'],['g','green_gain'],['b','blue_gain']]){let id='pwb_'+c[0],value=Number(d[c[1]]).toFixed(2);$(id).value=value;$(id+'n').value=value;$(id+'v').innerText=value}}
-function previewWbSync(id,source){camSync(id,source);clearTimeout(previewWbTimer);if(['pwb_rn','pwb_gn','pwb_bn'].some(k=>!$(k).checkValidity()))return;previewWbTimer=setTimeout(()=>previewWbApply(false),120)}
-function previewWbApply(save){let fields=['pwb_rn','pwb_gn','pwb_bn'];if(fields.some(k=>!$(k).checkValidity())){fields.forEach(k=>$(k).reportValidity());return Promise.resolve()}let body={red_gain:Number($('pwb_rn').value),green_gain:Number($('pwb_gn').value),blue_gain:Number($('pwb_bn').value),save:Boolean(save)};previewWbQueue=previewWbQueue.catch(()=>{}).then(async()=>{let d=await post('/api/preview-wb',body);$('pwb_status').innerText=d.ok?(save?'已保存预览白平衡':'预览已应用'):'失败: '+(d.error||'请求失败')});return previewWbQueue}
-async function previewWbReset(){clearTimeout(previewWbTimer);for(let id of ['pwb_r','pwb_g','pwb_b']){$(id).value='1.00';$(id+'n').value='1.00';$(id+'v').innerText='1.00'}await previewWbApply(false)}
-async function previewWbSave(){clearTimeout(previewWbTimer);await previewWbApply(true)}
 async function collist(){let d=await J('/api/color/list');$('cols').innerText=d.samples.map(s=>`${s.color}: H${s.h} S${s.s} V${s.v}`).join('\n')||'(无采样)'}
 function colreport(d,preview){
  let hsv=d.hsv||{},bins=hsv.hue_bins||[],by={};
