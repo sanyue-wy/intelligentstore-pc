@@ -291,12 +291,16 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <pre id="chst"></pre></details>
  <label><input type="checkbox" id="undv" onchange="post('/api/view',{undist:this.checked})"> 画面显示去畸变结果 (直线应变直)</label>
  <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
-<div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p><p class="dim">每行“发送”只应用该项、不保存；需要持久保存请用下方按钮。</p>
+<div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p><p class="dim">每行“发送”只应用该项、不保存；需要持久保存请用下方按钮。改曝光/增益/白平衡后需重新做颜色标定（成像指纹会变）。</p>
  <p class="dim">曝光输入为请求值；实际曝光见结果 actual_exposure_us，驱动限制时使用回读值。</p>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:88px" oninput="camSync('exp','number')"><button type="button" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv"></span></div>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
- <div style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
- <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><pre id="camst"></pre>
+ <div id="exp_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:88px" oninput="camSync('exp','number')"><button id="expbtn" type="button" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv"></span></div>
+ <div style="margin:2px 0 6px 72px"><button type="button" id="exp_10k" onclick="expPreset(10000)">10000 us</button><button type="button" id="exp_20k" onclick="expPreset(20000)">20000 us</button> <span class="dim">适配 50Hz 市电下 100Hz 灯光闪烁；比 7800 亮约 28%，注意过曝；改曝光后需重新做颜色标定（成像指纹会变）</span></div>
+ <div id="gain_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button id="gainbtn" type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
+ <div id="gain_note" class="hint" style="margin:0 0 4px 72px"></div>
+ <div id="wb_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button id="wbbtn" type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
+ <div id="wb_note" class="hint" style="margin:0 0 4px 72px"></div>
+ <div id="pl_row" style="display:flex;align-items:center;gap:6px;margin:6px 0"><label style="width:66px">抗频闪</label><select id="pl_hz"><option value="0">关</option><option value="50">50Hz</option><option value="60">60Hz</option></select><button id="plbtn" type="button" onclick="plset(false)">应用</button><button id="plsavebtn" type="button" onclick="plset(true)">保存</button><span id="pl_st" class="dim"></span></div>
+ <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><button id="btn_cam_reset" type="button" onclick="camreset()">恢复驱动默认值</button><pre id="camst"></pre>
  <section id="wbmap" style="border-top:1px solid #444;margin-top:12px;padding-top:8px" aria-labelledby="wm_title">
  <b id="wm_title">白基准空间地图</b>
  <p class="dim">将空白托盘底面划为网格，冻结当前光照下的局部增益。空间地图启用时优先于全局白基准；不匹配时不回退全局。请先锁定曝光、增益、相机白平衡并完成托盘标定。</p>
@@ -416,11 +420,18 @@ async function csolve(){let d=await post('/api/calib/solve');$('msg').innerText=
 async function cclear(){await post('/api/calib/clear');refresh()}
 async function rsave(){let d=await post('/api/roi',{points:roi});$('msg').innerText=JSON.stringify(d);roi=[]}
 async function rclear(){let d=await post('/api/roi',{points:[]});$('msg').innerText=JSON.stringify(d);roi=[]}
-async function camget(){let c=await J('/api/camera');for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){let r=$(k[0]),n=$(k[0]+'n');if(c[k[1]]!=null){r.value=c[k[1]];n.value=c[k[1]];$(k[0]+'v').innerText=c[k[1]]}else{n.value='';$(k[0]+'v').innerText='自动'}}
- $('camst').innerText=JSON.stringify(c,null,1)}
-async function camset(save){let d=await post('/api/camera',{exposure_us:+$('exp').value,gain_db:+$('gain').value,wb_kelvin:+$('wb').value,save});$('camst').innerText=JSON.stringify(d,null,1)}
-function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=n.value===''?'自动':n.value}
-async function camsetOne(key,id){let n=$(id+'n');if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);$('camst').innerText=JSON.stringify(d,null,1)}
+let CAM_CAPS={exposure_supported:null,gain_supported:null,wb_supported:null},CAM_ACTUAL={exp:null,wb:null};
+function camLabel(id,req){let rs=(req===''||req==null)?'自动':req;if(id==='exp'||id==='wb'){let a=CAM_ACTUAL[id];return '请求 '+rs+' / 实际 '+(a==null?'-':a)}return rs}
+function camApplyRange(id,rng,sliderCap){if(!rng)return;let r=$(id),n=$(id+'n');if(rng.min!=null){r.min=rng.min;n.min=rng.min}if(rng.max!=null){n.max=rng.max;r.max=sliderCap?Math.min(rng.max,sliderCap):rng.max}if(rng.step!=null){r.step=rng.step;n.step=rng.step}}
+function camApplySupport(c){CAM_CAPS={exposure_supported:c.exposure_supported,gain_supported:c.gain_supported,wb_supported:c.wb_supported};let eDis=c.exposure_supported===false,gDis=c.gain_supported===false,wDis=c.wb_supported===false;for(let id of ['exp','expn','expbtn','exp_10k','exp_20k'])$(id).disabled=eDis;for(let id of ['gain','gainn','gainbtn'])$(id).disabled=gDis;for(let id of ['wb','wbn','wbbtn'])$(id).disabled=wDis;$('gain_row').className=gDis?'dim':'';$('wb_row').className=wDis?'dim':'';$('gain_note').innerText=gDis?'当前模组不支持手动增益（配置值保留，仅用于成像指纹）':'';$('wb_note').innerText=wDis?'模组不支持手动色温，请用白基准地图':'';let pl=c.power_line||{},pDis=pl.supported===false;for(let id of ['pl_hz','plbtn','plsavebtn'])$(id).disabled=pDis;if(pl.value!=null)$('pl_hz').value=String(pl.value);else if(c.power_line_hz!=null)$('pl_hz').value=String(c.power_line_hz);$('pl_st').innerText=pDis?'当前模组不支持抗频闪':(pl.value!=null?'当前 '+pl.value+'Hz':'');$('btn_cam_reset').disabled=!!c.race_mode}
+function camUpdateActual(d){if('actual_exposure_us' in d)CAM_ACTUAL.exp=d.actual_exposure_us;if('actual_wb_kelvin' in d)CAM_ACTUAL.wb=d.actual_wb_kelvin;$('expv').innerText=camLabel('exp',$('expn').value);$('wbv').innerText=camLabel('wb',$('wbn').value)}
+async function camget(){let c=await J('/api/camera');camApplyRange('exp',c.exposure_range,100000);camApplyRange('wb',c.wb_range,0);CAM_ACTUAL.exp=c.actual_exposure_us??null;CAM_ACTUAL.wb=c.actual_wb_kelvin??null;for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){let r=$(k[0]),n=$(k[0]+'n');if(c[k[1]]!=null){r.value=c[k[1]];n.value=c[k[1]];$(k[0]+'v').innerText=camLabel(k[0],c[k[1]])}else{n.value='';$(k[0]+'v').innerText=camLabel(k[0],'')}}camApplySupport(c);$('camst').innerText=JSON.stringify(c,null,1)}
+async function camset(save){let body={save:!!save};if(CAM_CAPS.exposure_supported!==false&&$('expn').value!==''&&$('expn').checkValidity())body.exposure_us=Number($('expn').value);if(CAM_CAPS.gain_supported!==false&&$('gainn').value!==''&&$('gainn').checkValidity())body.gain_db=Number($('gainn').value);if(CAM_CAPS.wb_supported!==false&&$('wbn').value!==''&&$('wbn').checkValidity())body.wb_kelvin=Number($('wbn').value);let d=await post('/api/camera',body);camUpdateActual(d);camApplySupport(d);$('camst').innerText=JSON.stringify(d,null,1)}
+function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=camLabel(id,n.value)}
+async function camsetOne(key,id){let n=$(id+'n');if(n.disabled)return;if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);camUpdateActual(d);camApplySupport(d);$('camst').innerText=JSON.stringify(d,null,1)}
+function expPreset(v){if($('expn').disabled)return;$('expn').value=v;camSync('exp','number');camsetOne('exposure_us','exp')}
+async function plset(save){if($('pl_hz').disabled)return;let d=await post('/api/camera/power_line',{hz:Number($('pl_hz').value),save:!!save});$('pl_st').innerText=d.ok?((save?'已保存 ':'已应用 ')+d.hz+'Hz'):('失败: '+(d.error||JSON.stringify(d)));$('camst').innerText=JSON.stringify(d,null,1)}
+async function camreset(){if($('btn_cam_reset').disabled)return;if(!confirm('确定将相机硬件参数恢复为驱动默认值？（不会修改 vision_config.json，重启后仍按配置重新下发）'))return;let d=await post('/api/camera/reset_defaults',{});$('camst').innerText=JSON.stringify(d,null,1)}
 async function collist(){let d=await J('/api/color/list');$('cols').innerText=d.samples.map(s=>`${s.color}: H${s.h} S${s.s} V${s.v}`).join('\n')||'(无采样)'}
 function colreport(d,preview){
  let hsv=d.hsv||{},bins=hsv.hue_bins||[],by={};
@@ -739,40 +750,233 @@ def cmd_web(args):
         out["saved"] = saved or out["saved"]
         return out
 
+    _CAM_CORE_KEYS = ("exposure_us", "gain_db", "wb_kelvin")
+    _CAM_CAP_MAP = {"exposure_us": "exposure_absolute", "gain_db": "gain", "wb_kelvin": "wb_temperature"}
+    _PL_MENU_TO_HZ = {0: 0, 1: 50, 2: 60}
+    _PL_HZ_TO_MENU = {0: 0, 50: 1, 60: 2}
+
+    def _cam_caps():
+        caps = getattr(svc, "camera_capabilities", None)
+        if isinstance(caps, dict):
+            return caps
+        cam = svc.camera
+        if cam is not None:
+            try:
+                caps = getattr(cam, "capabilities", None)
+                if isinstance(caps, dict):
+                    return caps
+            except Exception:
+                return None
+        return None
+
+    def _cam_supported(key, caps):
+        if not isinstance(caps, dict):
+            return None
+        cap_name = _CAM_CAP_MAP.get(key)
+        if cap_name is None or cap_name not in caps:
+            return None
+        return caps[cap_name] is not None
+
+    def _cam_is_unsupported(key):
+        try:
+            fn = getattr(svc, "_control_unsupported", None)
+            if callable(fn):
+                return bool(fn(key))
+        except Exception:
+            pass
+        return _cam_supported(key, _cam_caps()) is False
+
+    def _safe_read_control(cam, key):
+        if cam is None:
+            return None
+        try:
+            if key == "exposure_us":
+                fn = getattr(cam, "get_exposure_us", None)
+                val = fn() if callable(fn) else None
+            elif key == "wb_kelvin":
+                fn = getattr(cam, "get_white_balance_kelvin", None)
+                val = fn() if callable(fn) else None
+            elif key == "gain_db":
+                fn = getattr(cam, "get_control", None)
+                val = fn("gain") if callable(fn) else None
+            else:
+                val = None
+        except Exception:
+            return None
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and np.isfinite(val):
+            return val
+        return None
+
+    def _range_from_cap(meta, scale=1):
+        if not isinstance(meta, dict):
+            return None
+        out = {}
+        for field in ("min", "max", "step", "default"):
+            v = meta.get(field)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v):
+                return None
+            out[field] = int(v) * scale
+        return out
+
+    def _power_line_info(cam, caps):
+        supported = None if not isinstance(caps, dict) else (caps.get("power_line_frequency") is not None)
+        val = None
+        if cam is not None and supported is not False:
+            try:
+                fn = getattr(cam, "get_control", None)
+                raw = fn("power_line_frequency") if callable(fn) else None
+                if isinstance(raw, int) and not isinstance(raw, bool):
+                    val = _PL_MENU_TO_HZ.get(raw)
+            except Exception:
+                val = None
+        return {"supported": supported, "value": val}
+
+    def _camera_extra(cam, actual_exposure):
+        from vision.config import race_mode as _race_mode
+        caps = _cam_caps()
+        actual_wb = _safe_read_control(cam, "wb_kelvin")
+        baseline = getattr(svc, "camera_baseline", None)
+        return {
+            "actual_exposure_us": actual_exposure,
+            "actual_wb_kelvin": actual_wb,
+            "gain_supported": _cam_supported("gain_db", caps),
+            "wb_supported": _cam_supported("wb_kelvin", caps),
+            "exposure_supported": _cam_supported("exposure_us", caps),
+            "wb_range": _range_from_cap(caps.get("wb_temperature"), scale=1) if isinstance(caps, dict) else None,
+            "exposure_range": _range_from_cap(caps.get("exposure_absolute"), scale=100) if isinstance(caps, dict) else None,
+            "power_line": _power_line_info(cam, caps),
+            "baseline": baseline,
+            "capabilities": caps,
+            "race_mode": bool(_race_mode()),
+        }
+
     def camera_get():
         cfg = svc._cam_cfg
         cam = svc.camera
-        read_exposure = getattr(cam, "get_exposure_us", None)
-        actual_exposure = read_exposure() if callable(read_exposure) else None
-        return {"type": cfg.get("type"), "exposure_us": cfg.get("exposure_us"), "gain_db": cfg.get("gain_db"),
-                "actual_exposure_us": actual_exposure, "wb_kelvin": cfg.get("wb_kelvin"), "desc": cam.describe() if cam else "未打开"}
+        actual_exposure = _safe_read_control(cam, "exposure_us")
+        try:
+            desc = cam.describe() if cam else "未打开"
+        except Exception:
+            desc = type(cam).__name__ if cam else "未打开"
+        return {
+            "type": cfg.get("type"),
+            "exposure_us": cfg.get("exposure_us"),
+            "gain_db": cfg.get("gain_db"),
+            "wb_kelvin": cfg.get("wb_kelvin"),
+            "power_line_hz": cfg.get("power_line_hz"),
+            "desc": desc,
+            **_camera_extra(cam, actual_exposure),
+        }
 
     def camera_set(body):
         from vision.cameras import apply_controls
-        vals = {k: body[k] for k in ("exposure_us", "gain_db", "wb_kelvin") if body.get(k) is not None}
+        vals = {k: body[k] for k in _CAM_CORE_KEYS if body.get(k) is not None}
         cam = svc.camera
-        # Avoid rewriting identical values: UVC drivers may shift color on control writes.
-        changed = {k: v for k, v in vals.items() if svc._cam_cfg.get(k) != v}
+        unsupported = {}
+        supported_vals = {}
+        for k, v in vals.items():
+            if _cam_is_unsupported(k):
+                unsupported[k] = "unsupported"
+            else:
+                supported_vals[k] = v
+        # Prefer real hardware readback so dropped firmware writes can be resent;
+        # fall back to cached _cam_cfg when readback is unavailable (e.g. mocks/non-UVC).
+        changed = {}
+        for k, v in supported_vals.items():
+            rb = _safe_read_control(cam, k)
+            if rb is not None:
+                if abs(float(rb) - float(v)) > 0.5:
+                    changed[k] = v
+            elif svc._cam_cfg.get(k) != v:
+                changed[k] = v
         res = apply_controls(cam, changed) if cam and changed else {}
-        read_exposure = getattr(cam, "get_exposure_us", None)
-        actual_exposure = read_exposure() if callable(read_exposure) else None
+        actual_exposure = _safe_read_control(cam, "exposure_us")
+        persist_vals = dict(supported_vals)
         if "exposure_us" in changed and res.get("exposure_us") is False and actual_exposure is not None:
-            vals["exposure_us"] = actual_exposure
-        svc._cam_cfg.update(vals)
+            persist_vals["exposure_us"] = actual_exposure
+        svc._cam_cfg.update(persist_vals)
         # Record only controls actually attempted; unchanged values were deliberately not written.
         record_controls = getattr(svc, "white_map_camera_controls_applied", None)
         if callable(record_controls) and changed:
             record_controls(changed, res)
+        applied_out = dict(res)
+        applied_out.update(unsupported)
         saved = ""
-        if body.get("save"):
+        if body.get("save") and persist_vals:
             from vision.config import DEFAULT_CONFIG_PATH
             p = os.environ.get("IS_VISION_CONFIG") or DEFAULT_CONFIG_PATH
             data = _load_json(p, {})
-            data.setdefault("camera", {}).update(vals)
+            data.setdefault("camera", {}).update(persist_vals)
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             saved = p
-        return {"actual_exposure_us": actual_exposure, "applied": res, "saved": saved, "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)"}
+        return {
+            **_camera_extra(cam, actual_exposure),
+            "applied": applied_out,
+            "saved": saved,
+            "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)",
+        }
+
+    def camera_reset_defaults():
+        from vision.config import race_mode as _race_mode
+        if _race_mode():
+            return {"ok": False, "error": "比赛模式禁止恢复默认"}, 409
+        cam = svc.camera
+        fn = None
+        if cam is not None:
+            try:
+                fn = getattr(cam, "reset_to_driver_defaults", None)
+            except Exception:
+                fn = None
+        if not callable(fn):
+            return {"ok": False, "error": "当前相机不支持恢复驱动默认值"}, 409
+        res = fn()
+        return {
+            "ok": True,
+            "reset": res,
+            "saved": False,
+            "tip": "未保存，重启后按 vision_config.json 重新下发",
+        }, 200
+
+    def camera_power_line(body):
+        if not isinstance(body, dict) or "hz" not in body:
+            return {"ok": False, "error": "需要 hz (0|50|60)"}, 400
+        hz = body.get("hz")
+        if isinstance(hz, bool) or hz not in (0, 50, 60):
+            return {"ok": False, "error": "hz 只能是 0、50 或 60"}, 400
+        hz = int(hz)
+        caps = _cam_caps()
+        if isinstance(caps, dict) and caps.get("power_line_frequency") is None:
+            return {"ok": False, "error": "当前模组不支持抗频闪设置", "supported": False}, 409
+        cam = svc.camera
+        set_ctrl = None
+        if cam is not None:
+            try:
+                set_ctrl = getattr(cam, "set_control", None)
+            except Exception:
+                set_ctrl = None
+        if not callable(set_ctrl):
+            return {"ok": False, "error": "当前相机不支持抗频闪控制", "supported": False}, 409
+        ok, rb = set_ctrl("power_line_frequency", _PL_HZ_TO_MENU[hz])
+        actual_hz = _PL_MENU_TO_HZ.get(rb) if isinstance(rb, int) and not isinstance(rb, bool) else None
+        saved = ""
+        if ok and body.get("save"):
+            from vision.config import DEFAULT_CONFIG_PATH
+            p = os.environ.get("IS_VISION_CONFIG") or DEFAULT_CONFIG_PATH
+            data = _load_json(p, {})
+            data.setdefault("camera", {})["power_line_hz"] = hz
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            svc._cam_cfg["power_line_hz"] = hz
+            saved = p
+        return {
+            "ok": bool(ok),
+            "hz": hz,
+            "menu_value": _PL_HZ_TO_MENU[hz],
+            "readback": rb,
+            "actual_hz": actual_hz,
+            "saved": saved,
+        }, 200
 
     def preview_wb_get():
         with preview_wb_lock:
@@ -1617,6 +1821,12 @@ def cmd_web(args):
                 self._json(goto(b["u"], b["v"], b.get("h", 0)))
             elif u == "/api/camera":
                 self._json(camera_set(self._body()))
+            elif u == "/api/camera/reset_defaults":
+                res, code = camera_reset_defaults()
+                self._json(res, code)
+            elif u == "/api/camera/power_line":
+                res, code = camera_power_line(self._body())
+                self._json(res, code)
             elif u == "/api/preview-wb":
                 try:
                     self._json(preview_wb_set(self._body()))

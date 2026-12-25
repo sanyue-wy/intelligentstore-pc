@@ -74,7 +74,7 @@
 
 | 类 / 函数 | 签名 | 说明 |
 |---|---|---|
-| `VisionCamera` | ABC：`open() -> bool`、`close()`、`is_opened() -> bool`、`read() -> Tuple[bool, Optional[np.ndarray]]`、`frame_size -> (w, h)` | `read()` 返回 BGR uint8；可选 `set_exposure(exposure_us)`、`set_gain(gain_db)`、`set_white_balance(kelvin)`，默认 `False` |
+| `VisionCamera` | ABC：`open() -> bool`、`close()`、`is_opened() -> bool`、`read() -> Tuple[bool, Optional[np.ndarray]]`、`frame_size -> (w, h)` | `read()` 返回 BGR uint8；可选 `set_exposure(exposure_us)`、`set_gain(gain_db)`（不支持可返回 `None`）、`set_white_balance(kelvin)`，默认 `False`；UVC 另提供 `probe_controls()`、`capabilities`、`get_control()`、`set_control()`、`get_exposure_us()`、`get_white_balance_kelvin()`、`apply_baseline(baseline, power_line_hz=50)`、`reset_to_driver_defaults()` |
 | `CameraInfo` | `dataclass(kind="unknown", model="", serial="", width=0, height=0, fps=0.0, extra={})` | 相机描述 |
 | `FrameGrabber` | `(camera_factory: Callable[[], VisionCamera], stale_s: float = 2.0, max_fail: int = 15)` | 独立取图线程，只留最新帧 |
 | `FrameGrabber.start` | `(wait_first_s: float = 5.0) -> bool` | 期间拿到首帧返回 `True`，失败后台继续重试 |
@@ -87,7 +87,7 @@
 | `create_camera` | `(cfg: Dict[str, Any]) -> VisionCamera` | 按 `cfg["type"]` 取工厂；未知类型抛 `KeyError` |
 | `register_camera` | `(name: str, factory: CameraFactory)` | 工厂签名 `factory(cfg) -> VisionCamera` |
 | `list_cameras` | `() -> List[str]` | 内置 `hikrobot`、`replay`、`synthetic`、`uvc` |
-| `apply_controls` | `(cam: VisionCamera, cfg: Dict[str, Any]) -> Dict[str, bool]` | 对非 `None` 的 `exposure_us`/`gain_db`/`wb_kelvin` 下发 |
+| `apply_controls` | `(cam: VisionCamera, cfg: Dict[str, Any]) -> Dict[str, Any]` | 顺序下发 `apply_baseline`（若有）→ `exposure_us` → `gain_db` → `wb_kelvin`；核心三键取值 `True`/`False`/`"unsupported"`，另附 `baseline` 与 `unsupported` 列表 |
 
 相机实现构造参数：
 
@@ -235,6 +235,8 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `camera.exposure_us` | `null` | 曝光微秒；`null` 自动 |
 | `camera.gain_db` | `null` | 增益 dB；`null` 自动 |
 | `camera.wb_kelvin` | `null` | 白平衡色温 K；`null` 自动 |
+| `camera.power_line_hz` | `50` | 抗频闪频率（`0`/`50`/`60`）；不进入 `imaging_fp` |
+| `camera.baseline` | `{}` | 画质基线字典；空表示驱动默认（`backlight_compensation` 默认 `0`）；不进入 `imaging_fp` |
 | `camera.swap_rb` | `false` | 红蓝互换 |
 | `camera.stale_s` | `2.0` | 超过该秒数无新帧判掉线 |
 | `model.path` | `""` | 空则自动选择 |
@@ -268,7 +270,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `color.conflict_ttl_s` | `60.0` | 颜色冲突记忆 TTL |
 | `color.conflict_conf` | `0.43` | 比赛模式首次冲突压到的置信度 |
 
-环境变量：`IS_VISION_CONFIG`、`IS_VISION_BACKEND`、`IS_CAM_TYPE`、`IS_CAM_DEVICE`、`IS_CAM_SERIAL`、`IS_CAM_REPLAY`、`IS_CAM_W`、`IS_CAM_H`、`IS_CAM_FPS`、`IS_CAM_FOURCC`、`IS_CAM_EXPOSURE`、`IS_CAM_GAIN`、`IS_CAM_WB`、`IS_YOLO_MODEL`、`IS_YOLO_BACKEND`、`IS_YOLO_CONF`、`IS_YOLO_IOU`、`IS_YOLO_IMGSZ`、`IS_PARALLAX_FACTOR`、`IS_PARALLAX_FACTOR_THIN`、`IS_SCAN_FRAMES`、`IS_VISION_RECORD`、`IS_VISION_RECORD_DIR`、`IS_COLOR_SOURCE`、`IS_CONFLICT_TTL_S`、`IS_CONFLICT_CONF`、`IS_TRAY_WB`、`IS_TRAY_WB_GAIN_MIN`、`IS_TRAY_WB_GAIN_MAX`、`IS_TRAY_WB_MIN_PIXELS`、`IS_COMPETITION_LOCK`、`IS_REQUIRE_INFO`、`IS_QR_BUDGET_MS`、`IS_REQUIRE_INFO_CONF`、`IS_MATCH_RATIO`、`IS_MATCH_PX_MIN`、`IS_VISION_SCALE`、`IS_VISION_CLASSES`。
+环境变量：`IS_VISION_CONFIG`、`IS_VISION_BACKEND`、`IS_CAM_TYPE`、`IS_CAM_DEVICE`、`IS_CAM_SERIAL`、`IS_CAM_REPLAY`、`IS_CAM_W`、`IS_CAM_H`、`IS_CAM_FPS`、`IS_CAM_FOURCC`、`IS_CAM_EXPOSURE`、`IS_CAM_GAIN`、`IS_CAM_WB`、`IS_CAM_POWER_LINE`、`IS_YOLO_MODEL`、`IS_YOLO_BACKEND`、`IS_YOLO_CONF`、`IS_YOLO_IOU`、`IS_YOLO_IMGSZ`、`IS_PARALLAX_FACTOR`、`IS_PARALLAX_FACTOR_THIN`、`IS_SCAN_FRAMES`、`IS_VISION_RECORD`、`IS_VISION_RECORD_DIR`、`IS_COLOR_SOURCE`、`IS_CONFLICT_TTL_S`、`IS_CONFLICT_CONF`、`IS_TRAY_WB`、`IS_TRAY_WB_GAIN_MIN`、`IS_TRAY_WB_GAIN_MAX`、`IS_TRAY_WB_MIN_PIXELS`、`IS_COMPETITION_LOCK`、`IS_REQUIRE_INFO`、`IS_QR_BUDGET_MS`、`IS_REQUIRE_INFO_CONF`、`IS_MATCH_RATIO`、`IS_MATCH_PX_MIN`、`IS_VISION_SCALE`、`IS_VISION_CLASSES`。
 
 ### 4.2 `vision/classes.json`
 

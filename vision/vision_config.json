@@ -3,6 +3,8 @@
     "视觉模块唯一配置文件。环境变量可临时覆盖 (见 vision/config.py 顶部)。",
     "camera.type: uvc=USB摄像头, hikrobot=海康工业相机, replay=图片/视频回放, synthetic=仿真",
     "camera.exposure_us / gain_db / wb_kelvin: 比赛现场建议全部锁定 (null=自动)。",
+    "camera.power_line_hz: 抗频闪频率 (0=关, 50=50Hz, 60=60Hz); 不进入成像指纹。",
+    "camera.baseline: 画质基线字典 (brightness/contrast/saturation/hue/gamma/sharpness/backlight_compensation), 空对象表示使用驱动默认值 (backlight_compensation 默认 0); 不进入成像指纹。",
     "model.path 为空时自动取 vision/models/ 下最新的 .bin (板端) / .onnx / .pt。",
     "model.class_conf: 按类别单独设置置信度阈值, 例 {\"cube_qr\": 0.30}",
     "detect.roi: 托盘区域多边形 [[u,v],...] (像素)。conservative 模式不因跨边/框在外而删除; 无 ROI 时全部待确认。center_px 模式仍按框中心过滤。用 vision_tool roi 交互生成。",
@@ -35,6 +37,8 @@
     "exposure_us": 7800,
     "gain_db": 12,
     "wb_kelvin": 3800,
+    "power_line_hz": 50,
+    "baseline": {},
     "preview_wb": {
       "red_gain": 1.0,
       "green_gain": 1.0,
@@ -107,7 +111,7 @@
       "gain_max": 1.15
     },
     "source": "hsv",
-    "tray_white_balance": true,
+    "tray_white_balance": false,
     "wb_gain_min": 0.7,
     "wb_gain_max": 1.4,
     "wb_min_pixels": 200,
@@ -116,7 +120,7 @@
     "_说明": [
       "A1 color.source: hsv=HSV 投票为权威(默认); model=应急, 直接用 classes.json 的 model_color(换颜色后失效)。",
       "A1 color.conflict_conf: 比赛模式同一冲突组合首次出现时把置信度压到该值(需 < COMMIT_CONF 0.45), 触发一次抖料重扫; conflict_ttl_s=冲突记忆 TTL(秒)。",
-      "A6 color.tray_white_balance/gain_min/gain_max/wb_min_pixels: 托盘白基准归一化(默认关, 现场待验证)。"
+      "A6 color.tray_white_balance/gain_min/gain_max/wb_min_pixels: 托盘白基准归一化(默认关, 现场待验证)。每次 scan 按托盘白斑重算增益，结果随托盘上货物多少变化；比赛保持 false，需要时用 wb_spatial 白基准地图（一次采集、冻结）。"
     ]
   }
 }

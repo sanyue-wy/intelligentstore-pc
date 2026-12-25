@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any, Callable, Dict, List
 
@@ -46,18 +47,53 @@ def create_camera(cfg: Dict[str, Any]) -> VisionCamera:
     return cam
 
 
-def apply_controls(cam: VisionCamera, cfg: Dict[str, Any]) -> Dict[str, bool]:
-    """打开后统一下发曝光/增益/白平衡 (未配置的项保持相机默认)。返回各项是否生效。"""
-    res = {}
+def apply_controls(cam: VisionCamera, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """打开后下发画质基线与曝光/增益/白平衡 (未配置的项保持相机默认)。
+
+    返回值:
+        核心键 exposure_us/gain_db/wb_kelvin 取 True / False / "unsupported";
+        另附 "baseline" 子字典和 "unsupported" 列表 (调用方不得把附加键混入核心 applied)。
+    """
+    baseline_res: Dict[str, Any] = {}
+    baseline_fn = getattr(cam, "apply_baseline", None)
+    if callable(baseline_fn):
+        baseline_cfg = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
+        pl_hz = cfg.get("power_line_hz")
+        if pl_hz is None:
+            pl_hz = 50
+        try:
+            params = inspect.signature(baseline_fn).parameters
+            accepts_pl = "power_line_hz" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if accepts_pl:
+                got = baseline_fn(baseline_cfg, power_line_hz=pl_hz)
+            else:
+                got = baseline_fn(baseline_cfg)
+            if isinstance(got, dict):
+                baseline_res = got
+        except Exception as exc:
+            logger.warning("相机画质基线应用失败: %s", exc)
+
+    res: Dict[str, Any] = {}
+    unsupported: List[str] = []
     for key, fn in (("exposure_us", cam.set_exposure), ("gain_db", cam.set_gain),
                     ("wb_kelvin", cam.set_white_balance)):
         if cfg.get(key) is not None:
             try:
-                res[key] = bool(fn(cfg[key]))
+                raw = fn(cfg[key])
             except Exception:
-                res[key] = False
-            if not res[key]:
-                logger.warning("相机不支持或设置失败: %s=%s", key, cfg[key])
+                raw = False
+            if raw is None:
+                res[key] = "unsupported"
+                unsupported.append(key)
+                logger.info("相机不支持控制项 (已跳过): %s=%s", key, cfg[key])
+            else:
+                res[key] = bool(raw)
+                if not res[key]:
+                    logger.warning("相机不支持或设置失败: %s=%s", key, cfg[key])
+    res["baseline"] = baseline_res
+    res["unsupported"] = unsupported
     return res
 
 

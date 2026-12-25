@@ -543,6 +543,24 @@ class RefPointsFingerprintTest(_EnvGuard):
         other["exposure_us"] = 8001
         self.assertNotEqual(G.imaging_fp(other), fp)
 
+    def test_imaging_fp_ignores_power_line_and_baseline(self):
+        base = dict(CAMERA_FP)
+        fp = G.imaging_fp(base)
+        extra = dict(base, power_line_hz=60, baseline={"brightness": 55, "backlight_compensation": 0})
+        self.assertEqual(G.imaging_fp(extra), fp)
+
+    def test_imaging_locked_exempts_unsupported_gain_only_when_probed(self):
+        cam = {"exposure_us": 7800, "gain_db": None, "wb_kelvin": 3800}
+        ctx_exempt = G.Ctx(vcfg_camera=cam, camera_capabilities={"gain": None})
+        ok, text, det = G._g_imaging_locked(ctx_exempt, G.THRESHOLD_DEFAULTS)
+        self.assertIs(ok, True)
+        self.assertIn("硬件不支持", text)
+        self.assertEqual(det["unsupported"], ["gain_db"])
+
+        ctx_unknown = G.Ctx(vcfg_camera=cam, camera_capabilities=None)
+        ok2, _text2, _det2 = G._g_imaging_locked(ctx_unknown, G.THRESHOLD_DEFAULTS)
+        self.assertIs(ok2, False)
+
 
 # ---------------------------------------------------------------------------- A3: 级别矩阵
 class GateLevelMatrixTest(_EnvGuard):

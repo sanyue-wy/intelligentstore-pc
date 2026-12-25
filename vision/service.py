@@ -82,6 +82,8 @@ class VisionService(VisionServiceBase):
         self._white_binding = None
         self._white_error = ""
         self._white_controls = {"requested": {}, "applied": {}}
+        self.camera_capabilities: Optional[Dict[str, Any]] = None
+        self.camera_baseline: Optional[Dict[str, Any]] = None
         self.detector._spatial_color_corrector = self._spatial_color_correct
         try:
             path = self._white_path()
@@ -124,12 +126,36 @@ class VisionService(VisionServiceBase):
             path = os.path.join(os.path.dirname(os.path.abspath(source)), path)
         return os.path.abspath(path)
 
+    _CORE_CONTROL_KEYS = ("exposure_us", "gain_db", "wb_kelvin")
+    _CONTROL_CAP_MAP = {
+        "exposure_us": "exposure_absolute",
+        "gain_db": "gain",
+        "wb_kelvin": "wb_temperature",
+    }
+
+    def _control_unsupported(self, key: str) -> bool:
+        """仅当能力表为 dict 且对应项明确为 None 时返回 True; 未知(None)返回 False。"""
+        caps = getattr(self, "camera_capabilities", None)
+        cap_name = self._CONTROL_CAP_MAP.get(key)
+        if not isinstance(caps, dict) or cap_name is None:
+            return False
+        return cap_name in caps and caps[cap_name] is None
+
     def _white_camera_opened(self, cam, cfg):
         # 配置值不是硬件成功证明；驱动不支持/拒绝的控制必须对调试台可见。
+        # applied 只保留三个核心键，避免 baseline 读回值进入白基准地图绑定 context。
         result = apply_controls(cam, cfg)
-        self._white_controls = {"requested": {k: cfg.get(k) for k in
-                                ("exposure_us", "gain_db", "wb_kelvin")},
-                                "applied": result}
+        caps = getattr(cam, "capabilities", None)
+        self.camera_capabilities = caps if isinstance(caps, dict) else None
+        self.camera_baseline = result.get("baseline") if isinstance(result, dict) else None
+        applied = {
+            k: ("unsupported" if self._control_unsupported(k) else (result.get(k) if isinstance(result, dict) else None))
+            for k in self._CORE_CONTROL_KEYS
+        }
+        self._white_controls = {
+            "requested": {k: cfg.get(k) for k in self._CORE_CONTROL_KEYS},
+            "applied": applied,
+        }
 
     def white_map_camera_controls_applied(self, values, results):
         """Record actual camera-write outcomes; never treat requested values as success."""
@@ -138,10 +164,13 @@ class VisionService(VisionServiceBase):
         with self._white_map_lock:
             requested = dict(self._white_controls.get("requested", {}))
             applied = dict(self._white_controls.get("applied", {}))
-            for key in ("exposure_us", "gain_db", "wb_kelvin"):
+            for key in self._CORE_CONTROL_KEYS:
                 if key in values:
                     requested[key] = values[key]
-                    applied[key] = results.get(key) is True
+                    if self._control_unsupported(key):
+                        applied[key] = "unsupported"
+                    else:
+                        applied[key] = results.get(key) is True
             self._white_controls = {"requested": requested, "applied": applied}
             if values:
                 self._white_control_revision = getattr(self, "_white_control_revision", 0) + 1
@@ -167,7 +196,9 @@ class VisionService(VisionServiceBase):
         if grabber is None or not grabber.connected or grabber.camera is None:
             raise RuntimeError("camera_unavailable")
         controls = self._white_controls
-        for key in ("exposure_us", "gain_db", "wb_kelvin"):
+        for key in self._CORE_CONTROL_KEYS:
+            if self._control_unsupported(key):
+                continue
             value = self._cam_cfg.get(key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
                 raise RuntimeError("camera_controls_unlocked: " + key)
@@ -506,6 +537,8 @@ class VisionService(VisionServiceBase):
         with self._white_map_lock:
             self._cam_cfg = cfg
             self._white_controls = {"requested": {}, "applied": {}}
+            self.camera_capabilities = None
+            self.camera_baseline = None
         if was:
             self.start()
 
@@ -518,6 +551,8 @@ class VisionService(VisionServiceBase):
         with self._white_map_lock:
             self._cam_cfg.update(overrides)
             self._white_controls = {"requested": {}, "applied": {}}
+            self.camera_capabilities = None
+            self.camera_baseline = None
         if was:
             self.start()
 
@@ -950,7 +985,9 @@ class VisionService(VisionServiceBase):
         rep["camera"] = {"type": self._cam_cfg.get("type"), "connected": bool(g and g.connected),
                          "fps": round(g.fps, 1) if g else 0.0,
                          "desc": cam.describe() if cam else (g.last_error if g else ""),
-                         "reconnects": g.reconnects if g else 0}
+                         "reconnects": g.reconnects if g else 0,
+                         "capabilities": getattr(self, "camera_capabilities", None),
+                         "baseline": getattr(self, "camera_baseline", None)}
         if frame is None:
             rep["problems"].append("相机无图像")
         eng = getattr(self.detector, "engine", None)

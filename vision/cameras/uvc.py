@@ -22,8 +22,15 @@ import glob
 import time
 import math
 import logging
+import errno
+import struct
 import threading
-from typing import Tuple, Optional, List
+from typing import Any, Dict, Tuple, Optional, List
+
+try:
+    import fcntl
+except ImportError:  # 非 Linux 平台
+    fcntl = None  # type: ignore[assignment]
 
 import cv2
 import numpy as np
@@ -40,6 +47,69 @@ logger = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform.startswith("win")
 IS_LINUX = sys.platform.startswith("linux")
 IS_DARWIN = sys.platform == "darwin"
+
+# ==============================================================================
+# V4L2 ioctl 控制层 (按 CID 工作, 不依赖控件名与外部包)
+# ==============================================================================
+
+VIDIOC_QUERYCTRL = 0xC0445624   # struct v4l2_queryctrl (68B)
+VIDIOC_G_CTRL = 0xC008561B      # struct v4l2_control (8B)
+VIDIOC_S_CTRL = 0xC008561C
+
+V4L2_CTRL_FLAG_DISABLED = 0x0001
+V4L2_CTRL_FLAG_INACTIVE = 0x0010
+
+_QUERYCTRL_FMT = "<II32siiiiI2I"
+_CTRL_FMT = "<Ii"
+
+V4L2_CTRL_IDS: Dict[str, int] = {
+    "brightness": 0x00980900,
+    "contrast": 0x00980901,
+    "saturation": 0x00980902,
+    "hue": 0x00980903,
+    "auto_wb": 0x0098090C,
+    "gamma": 0x00980910,
+    "gain": 0x00980913,
+    "power_line_frequency": 0x00980918,
+    "wb_temperature": 0x0098091A,
+    "sharpness": 0x0098091B,
+    "backlight_compensation": 0x0098091C,
+    "exposure_auto": 0x009A0901,
+    "exposure_absolute": 0x009A0902,
+}
+
+BASELINE_CONTROLS: Tuple[str, ...] = (
+    "brightness",
+    "contrast",
+    "saturation",
+    "hue",
+    "gamma",
+    "sharpness",
+    "backlight_compensation",
+)
+
+_POWER_LINE_HZ_TO_MENU: Dict[int, int] = {0: 0, 50: 1, 60: 2}
+_UNAVAILABLE_ERRNOS = (errno.ENOTTY, errno.ENOSYS, errno.EPERM, errno.EACCES)
+
+
+def _clamp_control_value(meta: Dict[str, Any], value: float) -> int:
+    """按 V4L2 min/max 夹紧并按 step (相对 min) 对齐为整数。"""
+    lo = int(meta["min"])
+    hi = int(meta["max"])
+    step = int(meta.get("step") or 1)
+    if step <= 0:
+        step = 1
+    v = int(round(float(value)))
+    if v < lo:
+        v = lo
+    elif v > hi:
+        v = hi
+    aligned = lo + int(round((v - lo) / step)) * step
+    if aligned > hi:
+        aligned -= step
+    if aligned < lo:
+        aligned = lo
+    return int(aligned)
 
 
 def available_capture_backends() -> List[int]:
@@ -148,6 +218,8 @@ class PhysicalCamera(BaseCamera):
         self.warmup_reads = max(0, int(warmup_reads))
 
         self._cap: Optional[cv2.VideoCapture] = None
+        self._ctrl_fd: Optional[int] = None
+        self.capabilities: Optional[Dict[str, Optional[Dict[str, Any]]]] = None
         self._lock = threading.Lock()
 
         # ---- 诊断信息 (供日志 / 调试界面 / 实测证据使用) ----
@@ -165,6 +237,96 @@ class PhysicalCamera(BaseCamera):
         if isinstance(dev, str) and dev.isdigit():
             return int(dev)
         return dev
+
+    def _ctrl_device_path(self) -> Optional[str]:
+        """把 device_id 解析为 /dev/videoN 或原始设备路径。"""
+        dev = getattr(self, "device_id", None)
+        if isinstance(dev, bool) or dev is None:
+            return None
+        if isinstance(dev, int):
+            return f"/dev/video{dev}"
+        if isinstance(dev, str):
+            if dev.isdigit():
+                return f"/dev/video{int(dev)}"
+            return dev or None
+        return None
+
+    def _has_v4l2_ctrl(self) -> bool:
+        return getattr(self, "_ctrl_fd", None) is not None and fcntl is not None
+
+    def _open_ctrl_fd_locked(self) -> None:
+        self._close_ctrl_fd_locked()
+        if not IS_LINUX or fcntl is None:
+            return
+        path = self._ctrl_device_path()
+        if not path:
+            return
+        try:
+            self._ctrl_fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        except OSError as exc:
+            logger.info("无法打开 V4L2 控制节点 %s (%s), 退回 OpenCV 控制", path, exc)
+            self._ctrl_fd = None
+
+    def _close_ctrl_fd_locked(self) -> None:
+        fd = getattr(self, "_ctrl_fd", None)
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            self._ctrl_fd = None
+
+    def _ioctl_call(self, req: int, fmt: str, *args):
+        fd = getattr(self, "_ctrl_fd", None)
+        if fd is None or fcntl is None:
+            raise OSError(errno.ENOTTY, "V4L2 ioctl unavailable")
+        buf = bytearray(struct.pack(fmt, *args))
+        ret = fcntl.ioctl(fd, req, buf, True)
+        raw = ret if isinstance(ret, (bytes, bytearray)) and len(ret) == len(buf) else buf
+        return struct.unpack(fmt, raw)
+
+    def _g_ctrl_raw(self, cid: int) -> Optional[int]:
+        try:
+            _rid, value = self._ioctl_call(VIDIOC_G_CTRL, _CTRL_FMT, cid, 0)
+            return int(value)
+        except OSError:
+            return None
+
+    def _s_ctrl_raw(self, cid: int, value: int) -> bool:
+        try:
+            self._ioctl_call(VIDIOC_S_CTRL, _CTRL_FMT, cid, int(value))
+            return True
+        except OSError:
+            return False
+
+    def _query_ctrl_raw(self, cid: int) -> Optional[Dict[str, Any]]:
+        fields = self._ioctl_call(
+            VIDIOC_QUERYCTRL, _QUERYCTRL_FMT,
+            cid, 0, b"", 0, 0, 0, 0, 0, 0, 0,
+        )
+        flags = int(fields[7])
+        if flags & V4L2_CTRL_FLAG_DISABLED:
+            return None
+        return {
+            "min": int(fields[3]),
+            "max": int(fields[4]),
+            "step": int(fields[5]),
+            "default": int(fields[6]),
+            "value": self._g_ctrl_raw(cid),
+            "inactive": bool(flags & V4L2_CTRL_FLAG_INACTIVE),
+        }
+
+    def _get_ctrl_meta(self, name: str) -> Optional[Dict[str, Any]]:
+        cid = V4L2_CTRL_IDS.get(name)
+        if cid is None or not self._has_v4l2_ctrl():
+            return None
+        caps = getattr(self, "capabilities", None)
+        if isinstance(caps, dict):
+            return caps.get(name)
+        try:
+            return self._query_ctrl_raw(cid)
+        except OSError:
+            return None
 
     def _apply_properties(self, cap: cv2.VideoCapture):
         """设置期望的分辨率 / 帧率 / 像素格式; 全部非致命。"""
@@ -252,6 +414,8 @@ class PhysicalCamera(BaseCamera):
                 self._cap = cap
                 self.backend_name = name
                 self.backend_value = api if api is not None else 0
+                self._open_ctrl_fd_locked()
+                self.probe_controls()
 
                 # 用设备真实生效的分辨率覆盖配置值
                 try:
@@ -277,6 +441,8 @@ class PhysicalCamera(BaseCamera):
             return False
 
     def _release_locked(self):
+        self._close_ctrl_fd_locked()
+        self.capabilities = None
         if self._cap is not None:
             try:
                 self._cap.release()
@@ -366,9 +532,70 @@ class PhysicalCamera(BaseCamera):
         except Exception:
             return None
 
-    def set_gain(self, gain_db) -> bool:
+    def probe_controls(self) -> Dict[str, Optional[Dict[str, Any]]]:
+        """探测 V4L2 控制能力与范围/默认值, 并缓存到 self.capabilities。
+
+        ioctl 不可用 (非 Linux / 控制节点打不开 / 全部 ENOTTY 等) 时把
+        self.capabilities 设为 None (未知), 并返回全 None 字典表示不可探测。
+        """
+        empty: Dict[str, Optional[Dict[str, Any]]] = {name: None for name in V4L2_CTRL_IDS}
+        if not self._has_v4l2_ctrl():
+            self.capabilities = None
+            return empty
+        caps: Dict[str, Optional[Dict[str, Any]]] = {}
+        saw_device_response = False
+        for name, cid in V4L2_CTRL_IDS.items():
+            try:
+                caps[name] = self._query_ctrl_raw(cid)
+                saw_device_response = True
+            except OSError as exc:
+                if exc.errno not in _UNAVAILABLE_ERRNOS:
+                    saw_device_response = True
+                caps[name] = None
+        if not saw_device_response:
+            self.capabilities = None
+            return empty
+        self.capabilities = caps
+        return dict(caps)
+
+    def get_control(self, name: str) -> Optional[int]:
+        """按控件逻辑名读取当前 V4L2 整数值; 不支持或不可用返回 None。"""
+        cid = V4L2_CTRL_IDS.get(name)
+        if cid is None or not self._has_v4l2_ctrl():
+            return None
+        caps = getattr(self, "capabilities", None)
+        if isinstance(caps, dict) and name in caps and caps[name] is None:
+            return None
+        return self._g_ctrl_raw(cid)
+
+    def set_control(self, name: str, value) -> Tuple[bool, Optional[int]]:
+        """按 min/max 夹紧并按 step 对齐后写入 V4L2 控件, 返回 (ok, readback)。"""
+        cid = V4L2_CTRL_IDS.get(name)
+        if cid is None or value is None or not self._has_v4l2_ctrl():
+            return False, None
+        meta = self._get_ctrl_meta(name)
+        if meta is None:
+            return False, None
+        target = _clamp_control_value(meta, value)
+        if not self._s_ctrl_raw(cid, target):
+            return False, self._g_ctrl_raw(cid)
+        rb = self._g_ctrl_raw(cid)
+        caps = getattr(self, "capabilities", None)
+        if isinstance(caps, dict) and isinstance(caps.get(name), dict) and rb is not None:
+            caps[name]["value"] = rb
+        return (rb == target), rb
+
+    def set_gain(self, gain_db) -> Optional[bool]:
+        caps = getattr(self, "capabilities", None)
+        if isinstance(caps, dict) and "gain" in caps and caps["gain"] is None:
+            return None
+        if gain_db is None:
+            return False
+        if self._has_v4l2_ctrl():
+            ok, _rb = self.set_control("gain", gain_db)
+            return bool(ok)
         cap = self._cap
-        if cap is None or gain_db is None:
+        if cap is None:
             return False
         try:
             return bool(cap.set(cv2.CAP_PROP_GAIN, float(gain_db)))
@@ -376,16 +603,133 @@ class PhysicalCamera(BaseCamera):
             return False
 
     def set_white_balance(self, kelvin) -> bool:
+        if self._has_v4l2_ctrl():
+            caps = getattr(self, "capabilities", None)
+            if kelvin is None:
+                if isinstance(caps, dict) and "auto_wb" in caps and caps["auto_wb"] is None:
+                    return False
+                ok, rb = self.set_control("auto_wb", 1)
+                return bool(ok and rb == 1)
+            meta = self._get_ctrl_meta("wb_temperature")
+            if meta is None:
+                return False
+            auto_meta = self._get_ctrl_meta("auto_wb")
+            if auto_meta is not None:
+                ok_auto, rb_auto = self.set_control("auto_wb", 0)
+                if not (ok_auto and rb_auto == 0):
+                    return False
+            time.sleep(0.2)
+            target = _clamp_control_value(meta, kelvin)
+            lo, hi = int(meta["min"]), int(meta["max"])
+            step = int(meta.get("step") or 1)
+            if step <= 0:
+                step = 1
+            cur = self.get_control("wb_temperature")
+            if cur == target:
+                nudge = target + step if target + step <= hi else target - step
+                if lo <= nudge <= hi and nudge != target:
+                    self.set_control("wb_temperature", nudge)
+            ok, rb = self.set_control("wb_temperature", target)
+            if ok and rb == target:
+                return True
+            time.sleep(0.2)
+            ok, rb = self.set_control("wb_temperature", target)
+            return bool(ok and rb == target)
         cap = self._cap
         if cap is None:
             return False
         try:
             if kelvin is None:
-                return bool(cap.set(cv2.CAP_PROP_AUTO_WB, 1))
-            cap.set(cv2.CAP_PROP_AUTO_WB, 0)
-            return bool(cap.set(cv2.CAP_PROP_WB_TEMPERATURE, float(kelvin)))
+                ok = bool(cap.set(cv2.CAP_PROP_AUTO_WB, 1))
+                return ok and cap.get(cv2.CAP_PROP_AUTO_WB) == 1
+            ok_auto = bool(cap.set(cv2.CAP_PROP_AUTO_WB, 0))
+            if not ok_auto or cap.get(cv2.CAP_PROP_AUTO_WB) != 0:
+                return False
+            target = float(kelvin)
+            ok = bool(cap.set(cv2.CAP_PROP_WB_TEMPERATURE, target))
+            rb = float(cap.get(cv2.CAP_PROP_WB_TEMPERATURE))
+            return ok and abs(rb - target) <= 0.5
         except Exception:
             return False
+
+    def get_white_balance_kelvin(self) -> Optional[int]:
+        """自动白平衡开启或不支持时返回 None, 否则返回当前色温回读值 (K)。"""
+        if self._has_v4l2_ctrl():
+            auto_meta = self._get_ctrl_meta("auto_wb")
+            if auto_meta is not None and self.get_control("auto_wb") == 1:
+                return None
+            if self._get_ctrl_meta("wb_temperature") is None:
+                return None
+            return self.get_control("wb_temperature")
+        cap = self._cap
+        if cap is None:
+            return None
+        try:
+            if cap.get(cv2.CAP_PROP_AUTO_WB) == 1:
+                return None
+            val = float(cap.get(cv2.CAP_PROP_WB_TEMPERATURE))
+            return int(round(val)) if val > 0 else None
+        except Exception:
+            return None
+
+    def apply_baseline(self, baseline: Optional[Dict[str, Any]] = None,
+                       power_line_hz: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
+        """写入画质基线与抗频闪参数; 未配置项写驱动 default, backlight 默认写 0。"""
+        results: Dict[str, Dict[str, Any]] = {}
+        if not self._has_v4l2_ctrl():
+            return results
+        cfg = baseline if isinstance(baseline, dict) else {}
+        for name in BASELINE_CONTROLS:
+            meta = self._get_ctrl_meta(name)
+            if meta is None:
+                continue
+            if name in cfg and cfg[name] is not None:
+                req = cfg[name]
+            elif name == "backlight_compensation":
+                req = 0
+            else:
+                req = meta["default"]
+            ok, rb = self.set_control(name, req)
+            results[name] = {"requested": req, "readback": rb, "ok": bool(ok)}
+        if power_line_hz is None:
+            power_line_hz = cfg.get("power_line_hz", 50)
+        pl_meta = self._get_ctrl_meta("power_line_frequency")
+        if pl_meta is not None:
+            try:
+                hz = int(power_line_hz)
+            except (TypeError, ValueError):
+                hz = -1
+            if hz in _POWER_LINE_HZ_TO_MENU:
+                menu_val = _POWER_LINE_HZ_TO_MENU[hz]
+                ok, rb = self.set_control("power_line_frequency", menu_val)
+                results["power_line_frequency"] = {"requested": menu_val, "readback": rb, "ok": bool(ok)}
+            else:
+                logger.warning("无效 power_line_hz=%r (仅支持 0/50/60), 已跳过", power_line_hz)
+                results["power_line_frequency"] = {"requested": power_line_hz, "readback": None, "ok": False}
+        return results
+
+    def reset_to_driver_defaults(self) -> Dict[str, Dict[str, Any]]:
+        """将全部受支持 V4L2 控件写回驱动 default; 不写任何配置文件。"""
+        results: Dict[str, Dict[str, Any]] = {}
+        if not self._has_v4l2_ctrl():
+            return results
+        order = (
+            *BASELINE_CONTROLS,
+            "power_line_frequency",
+            "gain",
+            "wb_temperature",
+            "auto_wb",
+            "exposure_absolute",
+            "exposure_auto",
+        )
+        for name in order:
+            meta = self._get_ctrl_meta(name)
+            if meta is None:
+                continue
+            req = meta["default"]
+            ok, rb = self.set_control(name, req)
+            results[name] = {"requested": req, "readback": rb, "ok": bool(ok)}
+        return results
 
     @property
     def info(self) -> CameraInfo:

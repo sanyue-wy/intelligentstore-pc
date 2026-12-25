@@ -370,6 +370,7 @@ class Ctx:
     vcfg_source: str = ""
     classes: Dict[str, Any] = field(default_factory=dict)
     race: bool = False
+    camera_capabilities: Optional[Dict[str, Any]] = None
     white_map_status: Optional[Dict[str, Any]] = None
     white_map_error: str = ""
 
@@ -432,6 +433,9 @@ def build_context(service=None, calib_path: Optional[str] = None,
 
     # 视觉配置 (相机成像参数 + 颜色来源)
     vcfg = getattr(service, "cfg", None) if service is not None else None
+    if service is not None:
+        caps = getattr(service, "camera_capabilities", None)
+        ctx.camera_capabilities = caps if isinstance(caps, dict) else None
     if vcfg is not None:
         ctx.vcfg_camera = dict(getattr(vcfg, "camera", {}) or {})
         ctx.vcfg_color = dict(getattr(vcfg, "color", {}) or {})
@@ -591,15 +595,29 @@ def _g_class_height(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], str
 def _g_imaging_locked(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], str, Dict[str, Any]]:
     cam = ctx.vcfg_camera or {}
     keys = ("exposure_us", "gain_db", "wb_kelvin")
-    nulls = [k for k in keys if cam.get(k) is None]
+    cap_map = {"exposure_us": "exposure_absolute", "gain_db": "gain", "wb_kelvin": "wb_temperature"}
+    caps = ctx.camera_capabilities if isinstance(ctx.camera_capabilities, dict) else None
+    unsupported = [
+        k for k in keys
+        if caps is not None and cap_map[k] in caps and caps[cap_map[k]] is None
+    ]
+    nulls = [k for k in keys if cam.get(k) is None and k not in unsupported]
     det = {k: cam.get(k) for k in keys}
     det["vision_config"] = ctx.vcfg_source
+    if unsupported:
+        det["unsupported"] = unsupported
     if nulls:
-        return False, (f"成像未锁定: {', '.join(nulls)} 为 null (相机在自动曝光/自动白平衡下, "
-                       f"颜色与阈值每帧都在漂); 现场确认后写进 vision_config.json camera 段"
-                       f"或 IS_CAM_EXPOSURE/IS_CAM_GAIN/IS_CAM_WB"), det
-    return True, f"成像已锁定: exposure={cam.get('exposure_us')}us gain={cam.get('gain_db')}dB " \
-                 f"wb={cam.get('wb_kelvin')}K", det
+        msg = (f"成像未锁定: {', '.join(nulls)} 为 null (相机在自动曝光/自动白平衡下, "
+               f"颜色与阈值每帧都在漂); 现场确认后写进 vision_config.json camera 段"
+               f"或 IS_CAM_EXPOSURE/IS_CAM_GAIN/IS_CAM_WB")
+        if unsupported:
+            msg += f"（{', '.join(unsupported)} 硬件不支持，已豁免）"
+        return False, msg, det
+    text = (f"成像已锁定: exposure={cam.get('exposure_us')}us gain={cam.get('gain_db')}dB "
+            f"wb={cam.get('wb_kelvin')}K")
+    if unsupported:
+        text += f"（{', '.join(unsupported)} 硬件不支持，已豁免）"
+    return True, text, det
 
 
 def _g_intrinsics(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], str, Dict[str, Any]]:

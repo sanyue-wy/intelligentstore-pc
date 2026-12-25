@@ -13,6 +13,7 @@
     IS_CAM_REPLAY        回放路径 (设置后相机类型自动变为 replay)
     IS_CAM_W / IS_CAM_H / IS_CAM_FPS / IS_CAM_FOURCC
     IS_CAM_EXPOSURE      曝光 (微秒)      IS_CAM_GAIN  增益 (dB)     IS_CAM_WB  白平衡色温 (K)
+    IS_CAM_POWER_LINE    抗频闪频率 (0=关 | 50 | 60)
     IS_YOLO_MODEL / IS_YOLO_BACKEND / IS_YOLO_CONF / IS_YOLO_IOU
     IS_PARALLAX_FACTOR   抓取点取物体高度的比例
     IS_PARALLAX_FACTOR_THIN 薄壁件 (classes.json thin_wall=true) 专用比例 (A8; 默认同上)
@@ -60,6 +61,7 @@ DEFAULTS: Dict[str, Any] = {
         "type": "uvc", "device": 0, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG",
         "serial": "", "path": "", "loop": True,
         "exposure_us": None, "gain_db": None, "wb_kelvin": None,
+        "power_line_hz": 50, "baseline": {},
         "preview_wb": {"red_gain": 1.0, "green_gain": 1.0, "blue_gain": 1.0},
         "swap_rb": False,
         "stale_s": 2.0,
@@ -191,7 +193,7 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
         cam["device"] = int(d) if d.isdigit() else d
     for key, name in (("IS_CAM_W", "width"), ("IS_CAM_H", "height"), ("IS_CAM_FPS", "fps"),
                       ("IS_CAM_EXPOSURE", "exposure_us"), ("IS_CAM_GAIN", "gain_db"),
-                      ("IS_CAM_WB", "wb_kelvin")):
+                      ("IS_CAM_WB", "wb_kelvin"), ("IS_CAM_POWER_LINE", "power_line_hz")):
         if env.get(key):
             cam[name] = _num(env[key])
     for key, name in (("IS_CAM_FOURCC", "fourcc"), ("IS_CAM_SERIAL", "serial")):
@@ -249,6 +251,12 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
     if not 0.05 <= float(mdl["conf"]) <= 0.95:
         warnings.append(f"model.conf={mdl['conf']} 不合理, 改为 0.40")
         mdl["conf"] = 0.40
+    if cam.get("power_line_hz") not in (0, 50, 60):
+        warnings.append(f"camera.power_line_hz={cam.get('power_line_hz')!r} 无效 (只能是 0|50|60), 改为 50")
+        cam["power_line_hz"] = 50
+    if not isinstance(cam.get("baseline"), dict):
+        warnings.append("camera.baseline 必须是对象, 已忽略")
+        cam["baseline"] = {}
     if int(scn["frames"]) < 1:
         scn["frames"] = 1
     if col.get("source") not in ("hsv", "model"):

@@ -368,5 +368,169 @@ class InlineJSContractTests(unittest.TestCase):
         self.assertIn("domain", html)
 
 
+class CameraControlHTTPTests(unittest.TestCase):
+    """新增 /api/camera、reset_defaults、power_line 回归测试（只增不改既有测试）。"""
+
+    def setUp(self):
+        self.svc = FakeService()
+        self.svc._cam_cfg.update(exposure_us=7800, gain_db=12, wb_kelvin=3800, power_line_hz=50)
+        self.svc.camera_capabilities = None
+        self.svc.camera_baseline = None
+        self.server = None
+        self.started = threading.Event()
+        self.errors = []
+
+        def server_factory(address, handler):
+            self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            self.started.set()
+            return self.server
+
+        self.patches = [
+            patch.object(tool, "_competition_running", return_value=False),
+            patch.object(tool, "build_service", return_value=self.svc),
+            patch.object(tool, "ThreadingHTTPServer", side_effect=server_factory),
+            patch("communication.create_comm_client", return_value=SimpleNamespace()),
+        ]
+        for p in self.patches:
+            p.start()
+        args = SimpleNamespace(force=True, no_auth=False, host="127.0.0.1", port=0, arm=False)
+
+        def start():
+            try:
+                tool.cmd_web(args)
+            except Exception as e:
+                self.errors.append(e)
+                self.started.set()
+
+        self.worker = threading.Thread(target=start, daemon=True)
+        self.worker.start()
+        self.assertTrue(self.started.wait(8))
+        if self.errors:
+            raise self.errors[0]
+        self.url = "http://127.0.0.1:" + str(self.server.server_port)
+
+    def tearDown(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+        self.worker.join(4)
+        for p in reversed(self.patches):
+            p.stop()
+        self.assertFalse(self.errors)
+
+    def req(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request(self.url + path, data=data, method="POST" if data is not None else "GET")
+        try:
+            with urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_camera_set_resends_when_readback_differs_from_cached_cfg(self):
+        cam = SimpleNamespace(
+            get_white_balance_kelvin=lambda: 3700,
+            get_exposure_us=lambda: 7800,
+            get_control=lambda name: None,
+            describe=lambda: "mock-uvc",
+        )
+        self.svc.camera = cam
+        with patch("vision.cameras.apply_controls", return_value={"wb_kelvin": True}) as apply:
+            code, out = self.req("/api/camera", {"wb_kelvin": 3800})
+        self.assertEqual(code, 200)
+        self.assertEqual(apply.call_count, 1)
+        self.assertEqual(apply.call_args[0][1], {"wb_kelvin": 3800})
+        self.assertEqual(out["applied"]["wb_kelvin"], True)
+
+    def test_camera_get_scales_exposure_range_by_100(self):
+        self.svc.camera_capabilities = {
+            "exposure_absolute": {"min": 1, "max": 5000, "step": 1, "default": 78},
+            "wb_temperature": {"min": 2800, "max": 6500, "step": 10, "default": 4600},
+            "gain": None,
+            "power_line_frequency": {"min": 0, "max": 2, "step": 1, "default": 0},
+        }
+        self.svc.camera = SimpleNamespace(
+            get_exposure_us=lambda: 7800,
+            get_white_balance_kelvin=lambda: 3800,
+            get_control=lambda name: 1 if name == "power_line_frequency" else None,
+            describe=lambda: "mock-uvc",
+        )
+        code, out = self.req("/api/camera")
+        self.assertEqual(code, 200)
+        self.assertEqual(out["exposure_range"], {"min": 100, "max": 500000, "step": 100, "default": 7800})
+        self.assertEqual(out["wb_range"], {"min": 2800, "max": 6500, "step": 10, "default": 4600})
+        self.assertIs(out["gain_supported"], False)
+        self.assertIs(out["wb_supported"], True)
+        self.assertEqual(out["power_line"], {"supported": True, "value": 50})
+
+    def test_unsupported_gain_not_sent_or_persisted(self):
+        called = []
+        self.svc.camera_capabilities = {"gain": None}
+        self.svc._control_unsupported = lambda key: key == "gain_db"
+        self.svc.camera = SimpleNamespace(
+            set_gain=lambda v: called.append(v),
+            describe=lambda: "mock-uvc",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            cfg_path = os.path.join(folder, "vision_config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump({"camera": {"exposure_us": 7800, "gain_db": 12, "wb_kelvin": 3800}}, fh)
+            with patch.dict(os.environ, {"IS_VISION_CONFIG": cfg_path}):
+                code, out = self.req("/api/camera", {"gain_db": 0, "save": True})
+            with open(cfg_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+        self.assertEqual(code, 200)
+        self.assertEqual(called, [])
+        self.assertEqual(self.svc._cam_cfg["gain_db"], 12)
+        self.assertEqual(saved["camera"]["gain_db"], 12)
+        self.assertEqual(out["applied"]["gain_db"], "unsupported")
+
+    def test_reset_defaults_respects_competition_lock_and_does_not_write_file(self):
+        reset_calls = []
+        self.svc.camera = SimpleNamespace(
+            reset_to_driver_defaults=lambda: (reset_calls.append(1) or {"auto_wb": {"requested": 1, "readback": 1, "ok": True}}),
+            describe=lambda: "mock-uvc",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            lock = os.path.join(folder, "race.lock")
+            with open(lock, "w", encoding="utf-8") as fh:
+                fh.write("1")
+            with patch.dict(os.environ, {"IS_COMPETITION_LOCK": lock}):
+                code, out = self.req("/api/camera/reset_defaults", {})
+            self.assertEqual(code, 409)
+            self.assertFalse(out["ok"])
+            self.assertEqual(reset_calls, [])
+
+            os.remove(lock)
+            with patch.dict(os.environ, {"IS_COMPETITION_LOCK": lock}):
+                with patch("builtins.open", side_effect=AssertionError("reset must not open files")):
+                    code, out = self.req("/api/camera/reset_defaults", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(out["ok"])
+            self.assertEqual(reset_calls, [1])
+
+    def test_power_line_endpoint_validates_and_saves(self):
+        writes = []
+        self.svc.camera_capabilities = {"power_line_frequency": {"min": 0, "max": 2, "step": 1, "default": 0}}
+        self.svc.camera = SimpleNamespace(
+            set_control=lambda name, val: (writes.append((name, val)) or (True, val)),
+            describe=lambda: "mock-uvc",
+        )
+        code, _ = self.req("/api/camera/power_line", {"hz": 55})
+        self.assertEqual(code, 400)
+        with tempfile.TemporaryDirectory() as folder:
+            cfg_path = os.path.join(folder, "vision_config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump({"camera": {"power_line_hz": 50}}, fh)
+            with patch.dict(os.environ, {"IS_VISION_CONFIG": cfg_path}):
+                code, out = self.req("/api/camera/power_line", {"hz": 60, "save": True})
+            with open(cfg_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+        self.assertEqual(code, 200)
+        self.assertTrue(out["ok"])
+        self.assertEqual(writes, [("power_line_frequency", 2)])
+        self.assertEqual(saved["camera"]["power_line_hz"], 60)
+
+
 if __name__ == "__main__":
     unittest.main()

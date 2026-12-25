@@ -72,8 +72,12 @@ STM32 智能分拣系统 - 视觉模块接口契约 (Vision Interfaces)
 7. 相机 VisionCamera (可插拔: USB/UVC、海康 MVS 工业相机、图片回放、仿真)
 ------------------------------------------------------------------------------
     必须实现: open / close / is_opened / read
-    可选实现 (默认安全空实现, 返回 False 表示不支持):
-        set_exposure(us) / set_gain(db) / set_white_balance(kelvin|None=自动)
+    可选实现 (默认安全空实现, 返回 False 表示不支持; UVC 按运行时能力探测提供):
+        set_exposure(us) / set_gain(db) [不支持时可返回 None] / set_white_balance(kelvin|None=自动)
+        probe_controls() / get_control(name) / set_control(name, value) / capabilities
+        get_exposure_us() / get_white_balance_kelvin()
+        apply_baseline(baseline, power_line_hz=50) / reset_to_driver_defaults()
+        调用方一律用 getattr(cam, "xxx", None) 判断可选方法是否存在。
         info -> CameraInfo  (型号/序列号/分辨率/是否硬件触发 ...)
     采集线程/掉线重连/新帧判定由 vision/cameras/grabber.py 统一完成,
     相机实现只管"读一帧", 不需要自己开线程。
@@ -220,13 +224,15 @@ class VisionCamera(ABC):
         """设置曝光时间 (微秒); None = 自动曝光。"""
         return False
 
-    def set_gain(self, gain_db: Optional[float]) -> bool:
-        """设置增益 (dB); None = 自动。"""
+    def set_gain(self, gain_db: Optional[float]) -> Optional[bool]:
+        """设置增益 (dB); None = 自动; 硬件明确不支持时可返回 None。"""
         return False
 
     def set_white_balance(self, kelvin: Optional[float]) -> bool:
         """设置白平衡色温; None = 自动。比赛建议锁定, 防止颜色漂移。"""
         return False
+
+    # -- 下列控制/探测方法为 UVC 等相机可选实现, 调用方须 getattr 判断 ---------
 
     @property
     def info(self) -> CameraInfo:
