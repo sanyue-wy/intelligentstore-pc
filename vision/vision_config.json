@@ -5,6 +5,7 @@
     "camera.exposure_us / gain_db / wb_kelvin: 比赛现场建议全部锁定 (null=自动)。",
     "camera.power_line_hz: 抗频闪频率 (0=关, 50=50Hz, 60=60Hz); 不进入成像指纹。",
     "camera.baseline: 画质基线字典 (brightness/contrast/saturation/hue/gamma/sharpness/backlight_compensation), 空对象表示使用驱动默认值 (backlight_compensation 默认 0); 不进入成像指纹。",
+    "camera.wb_mode: manual=按 wb_kelvin 写色温; auto_freeze=先开 auto_wb=1 读帧收敛 wb_freeze_s 秒再关 auto_wb=0 锁死(不写 wb_temperature, 规避 1BCF:2281 滞回/偏青 bug); 不进入成像指纹。",
     "model.path 为空时自动取 vision/models/ 下最新的 .bin (板端) / .onnx / .pt。",
     "model.class_conf: 按类别单独设置置信度阈值, 例 {\"cube_qr\": 0.30}",
     "detect.roi: 托盘区域多边形 [[u,v],...] (像素)。conservative 模式不因跨边/框在外而删除; 无 ROI 时全部待确认。center_px 模式仍按框中心过滤。用 vision_tool roi 交互生成。",
@@ -39,6 +40,8 @@
     "wb_kelvin": 3800,
     "power_line_hz": 50,
     "baseline": {},
+    "wb_mode": "auto_freeze",
+    "wb_freeze_s": 1.5,
     "preview_wb": {
       "red_gain": 1.0,
       "green_gain": 1.0,

@@ -531,6 +531,37 @@ class CameraControlHTTPTests(unittest.TestCase):
         self.assertEqual(writes, [("power_line_frequency", 2)])
         self.assertEqual(saved["camera"]["power_line_hz"], 60)
 
+    def test_wb_freeze_endpoint_and_auto_freeze_guards_wb_kelvin(self):
+        freeze_calls = []
+        self.svc._cam_cfg["wb_mode"] = "auto_freeze"
+        self.svc.camera = SimpleNamespace(
+            freeze_white_balance=lambda settle_s=1.5: (freeze_calls.append(settle_s) or True),
+            get_control=lambda name: 0 if name == "auto_wb" else None,
+            get_white_balance_kelvin=lambda: 4600,
+            get_exposure_us=lambda: 7800,
+            describe=lambda: "mock-uvc",
+        )
+        # Changing exposure or sending wb_kelvin in auto_freeze must not invoke apply_controls on wb_kelvin
+        with patch("vision.cameras.apply_controls", return_value={}) as apply:
+            code, out = self.req("/api/camera", {"wb_kelvin": 3800})
+        self.assertEqual(code, 200)
+        self.assertEqual(apply.call_count, 0)
+        self.assertEqual(out["wb_mode"], "auto_freeze")
+
+        with tempfile.TemporaryDirectory() as folder:
+            cfg_path = os.path.join(folder, "vision_config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump({"camera": {"wb_kelvin": 3800}}, fh)
+            with patch.dict(os.environ, {"IS_VISION_CONFIG": cfg_path}):
+                code, out = self.req("/api/camera/wb_freeze", {"settle_s": 0.5, "save": True})
+            with open(cfg_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+        self.assertEqual(code, 200)
+        self.assertTrue(out["ok"])
+        self.assertEqual(freeze_calls, [0.5])
+        self.assertEqual(saved["camera"]["wb_mode"], "auto_freeze")
+        self.assertEqual(saved["camera"]["wb_kelvin"], 3800)
+
 
 if __name__ == "__main__":
     unittest.main()

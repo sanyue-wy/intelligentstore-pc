@@ -77,8 +77,28 @@ def apply_controls(cam: VisionCamera, cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     res: Dict[str, Any] = {}
     unsupported: List[str] = []
+    wb_mode = str(cfg.get("wb_mode") or "manual").strip().lower()
+    freeze_fn = getattr(cam, "freeze_white_balance", None)
+
     for key, fn in (("exposure_us", cam.set_exposure), ("gain_db", cam.set_gain),
                     ("wb_kelvin", cam.set_white_balance)):
+        if key == "wb_kelvin" and wb_mode == "auto_freeze" and callable(freeze_fn):
+            settle_s = cfg.get("wb_freeze_s")
+            if settle_s is None:
+                settle_s = 1.5
+            try:
+                raw = freeze_fn(settle_s=settle_s)
+            except Exception:
+                raw = False
+            if raw is None:
+                res[key] = "unsupported"
+                unsupported.append(key)
+                logger.info("相机不支持 AWB 冻结 (已跳过): wb_mode=auto_freeze")
+            else:
+                res[key] = bool(raw)
+                if not res[key]:
+                    logger.warning("相机 AWB 冻结失败: settle_s=%s", settle_s)
+            continue
         if cfg.get(key) is not None:
             try:
                 raw = fn(cfg[key])

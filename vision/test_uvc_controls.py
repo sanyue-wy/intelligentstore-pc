@@ -238,6 +238,25 @@ class UvcIoctlControlsTest(unittest.TestCase):
         cap.get.side_effect = lambda prop: 1 if prop == cv2.CAP_PROP_AUTO_WB else 3800
         self.assertFalse(cam.set_white_balance(3800))
 
+    def test_freeze_white_balance_never_writes_temperature_and_updates_inactive(self):
+        ctrls = _base_ctrls()
+        ctrls["auto_wb"]["value"] = 0
+        ctrls["wb_temperature"]["flags"] = 0
+        dev = FakeV4L2Device(ctrls)
+        cam, fake_fcntl = _make_cam(dev)
+        cam._cap = Mock(read=Mock(return_value=(True, np.zeros((4, 4, 3), np.uint8))))
+        with patch.object(uvc, "fcntl", fake_fcntl):
+            cam.probe_controls()
+            self.assertTrue(cam.freeze_white_balance(settle_s=0.0))
+        self.assertEqual([w for w in dev.writes if w[0] == "auto_wb"], [("auto_wb", 1), ("auto_wb", 0)])
+        self.assertFalse(any(name == "wb_temperature" for name, _ in dev.writes))
+        self.assertFalse(cam.capabilities["wb_temperature"]["inactive"])
+
+        with patch.object(uvc, "fcntl", fake_fcntl):
+            res = apply_controls(cam, {"exposure_us": 7800, "gain_db": 12, "wb_kelvin": 3800, "wb_mode": "auto_freeze", "wb_freeze_s": 0.0})
+        self.assertTrue(res["wb_kelvin"])
+        self.assertFalse(any(name == "wb_temperature" for name, _ in dev.writes))
+
 
 class ServiceCapabilityExemptionTest(unittest.TestCase):
     def _make_service(self):

@@ -14,6 +14,8 @@
     IS_CAM_W / IS_CAM_H / IS_CAM_FPS / IS_CAM_FOURCC
     IS_CAM_EXPOSURE      曝光 (微秒)      IS_CAM_GAIN  增益 (dB)     IS_CAM_WB  白平衡色温 (K)
     IS_CAM_POWER_LINE    抗频闪频率 (0=关 | 50 | 60)
+    IS_CAM_WB_MODE       白平衡模式 (manual | auto_freeze)
+    IS_CAM_WB_FREEZE_S   auto_freeze 模式收敛等待秒数 (默认 1.5)
     IS_YOLO_MODEL / IS_YOLO_BACKEND / IS_YOLO_CONF / IS_YOLO_IOU
     IS_PARALLAX_FACTOR   抓取点取物体高度的比例
     IS_PARALLAX_FACTOR_THIN 薄壁件 (classes.json thin_wall=true) 专用比例 (A8; 默认同上)
@@ -61,7 +63,7 @@ DEFAULTS: Dict[str, Any] = {
         "type": "uvc", "device": 0, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG",
         "serial": "", "path": "", "loop": True,
         "exposure_us": None, "gain_db": None, "wb_kelvin": None,
-        "power_line_hz": 50, "baseline": {},
+        "power_line_hz": 50, "baseline": {}, "wb_mode": "manual", "wb_freeze_s": 1.5,
         "preview_wb": {"red_gain": 1.0, "green_gain": 1.0, "blue_gain": 1.0},
         "swap_rb": False,
         "stale_s": 2.0,
@@ -196,9 +198,11 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
                       ("IS_CAM_WB", "wb_kelvin"), ("IS_CAM_POWER_LINE", "power_line_hz")):
         if env.get(key):
             cam[name] = _num(env[key])
-    for key, name in (("IS_CAM_FOURCC", "fourcc"), ("IS_CAM_SERIAL", "serial")):
+    for key, name in (("IS_CAM_FOURCC", "fourcc"), ("IS_CAM_SERIAL", "serial"), ("IS_CAM_WB_MODE", "wb_mode")):
         if env.get(key):
             cam[name] = env[key]
+    if env.get("IS_CAM_WB_FREEZE_S"):
+        cam["wb_freeze_s"] = float(env["IS_CAM_WB_FREEZE_S"])
     for key, name in (("IS_YOLO_MODEL", "path"), ("IS_YOLO_BACKEND", "backend")):
         if env.get(key):
             mdl[name] = env[key]
@@ -257,6 +261,19 @@ def load_vision_config(path: Optional[str] = None) -> VisionConfig:
     if not isinstance(cam.get("baseline"), dict):
         warnings.append("camera.baseline 必须是对象, 已忽略")
         cam["baseline"] = {}
+    wb_mode = str(cam.get("wb_mode", "manual")).strip().lower()
+    if wb_mode not in ("manual", "auto_freeze"):
+        warnings.append(f"camera.wb_mode={cam.get('wb_mode')!r} 无效 (只能是 manual|auto_freeze), 改为 manual")
+        wb_mode = "manual"
+    cam["wb_mode"] = wb_mode
+    try:
+        fs = float(cam.get("wb_freeze_s", 1.5))
+        if not (0.0 <= fs <= 10.0):
+            raise ValueError
+        cam["wb_freeze_s"] = fs
+    except (TypeError, ValueError):
+        warnings.append(f"camera.wb_freeze_s={cam.get('wb_freeze_s')!r} 无效, 改为 1.5")
+        cam["wb_freeze_s"] = 1.5
     if int(scn["frames"]) < 1:
         scn["frames"] = 1
     if col.get("source") not in ("hsv", "model"):

@@ -82,11 +82,12 @@ class VisionPageLayoutTests(unittest.TestCase):
         fn = m.group(0)
         self.assertRegex(fn, r"gain_supported\s*!==\s*false.*?gain_db")
         self.assertRegex(fn, r"wb_supported\s*!==\s*false.*?wb_kelvin")
+        self.assertIn("CAM_WB_MODE!=='auto_freeze'", fn)
         self.assertRegex(fn, r"exposure_supported\s*!==\s*false.*?exposure_us")
 
     def test_camera_pane_controls_and_fp_warning(self):
         cam_html = _extract_pane(self.html, "p_cam", "p_col")
-        for token in ("10000 us", "20000 us", 'id="pl_hz"', "恢复驱动默认值", "成像指纹"):
+        for token in ("10000 us", "20000 us", 'id="pl_hz"', 'id="wb_mode"', 'id="btn_wb_freeze"', "white-space:nowrap", "恢复驱动默认值", "成像指纹"):
             self.assertIn(token, cam_html)
         self.assertNotIn("镜像预览白平衡", cam_html)
 

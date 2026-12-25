@@ -293,11 +293,12 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <label title="只读预览: 送 YOLO 的那张副本 (掩膜外已涂黑/填均值)。比赛模式强制关闭。"><input type="checkbox" id="infv" onchange="post('/api/view',{infer:this.checked})"> 推理输入图预览 (非比赛)</label></div>
 <div class="pane" id="p_cam"><p>曝光、增益和相机白平衡会改变成像。固定现场光线后再保存。</p><p class="dim">每行“发送”只应用该项、不保存；需要持久保存请用下方按钮。改曝光/增益/白平衡后需重新做颜色标定（成像指纹会变）。</p>
  <p class="dim">曝光输入为请求值；实际曝光见结果 actual_exposure_us，驱动限制时使用回读值。</p>
- <div id="exp_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:88px" oninput="camSync('exp','number')"><button id="expbtn" type="button" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv"></span></div>
+ <div id="exp_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px;flex-shrink:0;white-space:nowrap">曝光 us</label><input type="range" id="exp" min="100" max="40000" step="100" style="width:160px;flex-shrink:0" oninput="camSync('exp','range')"><input type="number" id="expn" min="100" max="40000" step="100" required aria-label="曝光时间 us" style="width:82px;flex-shrink:0" oninput="camSync('exp','number')"><button id="expbtn" type="button" style="white-space:nowrap;flex-shrink:0" onclick="camsetOne('exposure_us','exp')">发送</button><span id="expv" style="white-space:nowrap;font-size:12px"></span></div>
  <div style="margin:2px 0 6px 72px"><button type="button" id="exp_10k" onclick="expPreset(10000)">10000 us</button><button type="button" id="exp_20k" onclick="expPreset(20000)">20000 us</button> <span class="dim">适配 50Hz 市电下 100Hz 灯光闪烁；比 7800 亮约 28%，注意过曝；改曝光后需重新做颜色标定（成像指纹会变）</span></div>
- <div id="gain_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:88px" oninput="camSync('gain','number')"><button id="gainbtn" type="button" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv"></span></div>
+ <div id="gain_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px;flex-shrink:0;white-space:nowrap">增益 dB</label><input type="range" id="gain" min="0" max="24" step="0.5" style="width:160px;flex-shrink:0" oninput="camSync('gain','range')"><input type="number" id="gainn" min="0" max="24" step="0.5" required aria-label="增益 dB" style="width:82px;flex-shrink:0" oninput="camSync('gain','number')"><button id="gainbtn" type="button" style="white-space:nowrap;flex-shrink:0" onclick="camsetOne('gain_db','gain')">发送</button><span id="gainv" style="white-space:nowrap;font-size:12px"></span></div>
  <div id="gain_note" class="hint" style="margin:0 0 4px 72px"></div>
- <div id="wb_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:88px" oninput="camSync('wb','number')"><button id="wbbtn" type="button" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv"></span></div>
+ <div id="wb_mode_row" style="display:flex;align-items:center;gap:6px;margin:6px 0"><label style="width:66px;flex-shrink:0;white-space:nowrap">WB 模式</label><select id="wb_mode" onchange="wbModeSet(false)"><option value="auto_freeze">AWB 收敛冻结（推荐）</option><option value="manual">手动色温 K</option></select><button id="btn_wb_freeze" type="button" style="white-space:nowrap;flex-shrink:0" onclick="wbFreezeNow()">立即 AWB 冻结</button><button id="btn_wb_mode_save" type="button" style="white-space:nowrap;flex-shrink:0" onclick="wbModeSet(true)">保存模式</button><span id="wb_mode_st" class="dim" style="font-size:12px"></span></div>
+ <div id="wb_row" style="display:flex;align-items:center;gap:6px;margin:4px 0"><label style="width:66px;flex-shrink:0;white-space:nowrap">白平衡 K</label><input type="range" id="wb" min="2500" max="7500" step="100" style="width:160px;flex-shrink:0" oninput="camSync('wb','range')"><input type="number" id="wbn" min="2500" max="7500" step="100" required aria-label="白平衡 K" style="width:82px;flex-shrink:0" oninput="camSync('wb','number')"><button id="wbbtn" type="button" style="white-space:nowrap;flex-shrink:0" onclick="camsetOne('wb_kelvin','wb')">发送</button><span id="wbv" style="white-space:nowrap;font-size:12px"></span></div>
  <div id="wb_note" class="hint" style="margin:0 0 4px 72px"></div>
  <div id="pl_row" style="display:flex;align-items:center;gap:6px;margin:6px 0"><label style="width:66px">抗频闪</label><select id="pl_hz"><option value="0">关</option><option value="50">50Hz</option><option value="60">60Hz</option></select><button id="plbtn" type="button" onclick="plset(false)">应用</button><button id="plsavebtn" type="button" onclick="plset(true)">保存</button><span id="pl_st" class="dim"></span></div>
  <button onclick="camset(false)">应用相机设置</button><button onclick="camset(true)">应用并保存相机设置</button><button id="btn_cam_reset" type="button" onclick="camreset()">恢复驱动默认值</button><pre id="camst"></pre>
@@ -420,15 +421,17 @@ async function csolve(){let d=await post('/api/calib/solve');$('msg').innerText=
 async function cclear(){await post('/api/calib/clear');refresh()}
 async function rsave(){let d=await post('/api/roi',{points:roi});$('msg').innerText=JSON.stringify(d);roi=[]}
 async function rclear(){let d=await post('/api/roi',{points:[]});$('msg').innerText=JSON.stringify(d);roi=[]}
-let CAM_CAPS={exposure_supported:null,gain_supported:null,wb_supported:null},CAM_ACTUAL={exp:null,wb:null};
-function camLabel(id,req){let rs=(req===''||req==null)?'自动':req;if(id==='exp'||id==='wb'){let a=CAM_ACTUAL[id];return '请求 '+rs+' / 实际 '+(a==null?'-':a)}return rs}
+let CAM_CAPS={exposure_supported:null,gain_supported:null,wb_supported:null},CAM_ACTUAL={exp:null,wb:null},CAM_WB_MODE='manual';
+function camLabel(id,req){let rs=(req===''||req==null)?'自动':req;if(id==='wb'&&CAM_WB_MODE==='auto_freeze'){let a=CAM_ACTUAL[id];return 'AWB冻结 / 实际 '+(a==null?'-':a)}if(id==='exp'||id==='wb'){let a=CAM_ACTUAL[id];return '请求 '+rs+' / 实际 '+(a==null?'-':a)}return rs}
 function camApplyRange(id,rng,sliderCap){if(!rng)return;let r=$(id),n=$(id+'n');if(rng.min!=null){r.min=rng.min;n.min=rng.min}if(rng.max!=null){n.max=rng.max;r.max=sliderCap?Math.min(rng.max,sliderCap):rng.max}if(rng.step!=null){r.step=rng.step;n.step=rng.step}}
-function camApplySupport(c){CAM_CAPS={exposure_supported:c.exposure_supported,gain_supported:c.gain_supported,wb_supported:c.wb_supported};let eDis=c.exposure_supported===false,gDis=c.gain_supported===false,wDis=c.wb_supported===false;for(let id of ['exp','expn','expbtn','exp_10k','exp_20k'])$(id).disabled=eDis;for(let id of ['gain','gainn','gainbtn'])$(id).disabled=gDis;for(let id of ['wb','wbn','wbbtn'])$(id).disabled=wDis;$('gain_row').className=gDis?'dim':'';$('wb_row').className=wDis?'dim':'';$('gain_note').innerText=gDis?'当前模组不支持手动增益（配置值保留，仅用于成像指纹）':'';$('wb_note').innerText=wDis?'模组不支持手动色温，请用白基准地图':'';let pl=c.power_line||{},pDis=pl.supported===false;for(let id of ['pl_hz','plbtn','plsavebtn'])$(id).disabled=pDis;if(pl.value!=null)$('pl_hz').value=String(pl.value);else if(c.power_line_hz!=null)$('pl_hz').value=String(c.power_line_hz);$('pl_st').innerText=pDis?'当前模组不支持抗频闪':(pl.value!=null?'当前 '+pl.value+'Hz':'');$('btn_cam_reset').disabled=!!c.race_mode}
+function camApplySupport(c){CAM_CAPS={exposure_supported:c.exposure_supported,gain_supported:c.gain_supported,wb_supported:c.wb_supported};if(c.wb_mode)CAM_WB_MODE=c.wb_mode;$('wb_mode').value=CAM_WB_MODE;let isFreeze=CAM_WB_MODE==='auto_freeze';let eDis=c.exposure_supported===false,gDis=c.gain_supported===false,wDis=c.wb_supported===false||isFreeze;for(let id of ['exp','expn','expbtn','exp_10k','exp_20k'])$(id).disabled=eDis;for(let id of ['gain','gainn','gainbtn'])$(id).disabled=gDis;for(let id of ['wb','wbn','wbbtn'])$(id).disabled=wDis;$('gain_row').className=gDis?'dim':'';$('wb_row').className=wDis?'dim':'';$('gain_note').innerText=gDis?'当前模组不支持手动增益（配置值保留，仅用于成像指纹）':'';$('wb_note').innerText=c.wb_supported===false?'模组不支持手动色温，请用白基准地图':(isFreeze?'AWB 收敛冻结模式：打开相机或点「立即 AWB 冻结」时先开 auto_wb=1 读帧收敛再锁 auto_wb=0，不写 wb_temperature（规避 1BCF:2281 滞回/偏青 bug）':'');$('wb_mode_st').innerText=c.auto_wb===1?'auto_wb=1':(c.auto_wb===0?'已锁定(auto_wb=0)':'');let pl=c.power_line||{},pDis=pl.supported===false;for(let id of ['pl_hz','plbtn','plsavebtn'])$(id).disabled=pDis;if(pl.value!=null)$('pl_hz').value=String(pl.value);else if(c.power_line_hz!=null)$('pl_hz').value=String(c.power_line_hz);$('pl_st').innerText=pDis?'当前模组不支持抗频闪':(pl.value!=null?'当前 '+pl.value+'Hz':'');$('btn_cam_reset').disabled=!!c.race_mode}
 function camUpdateActual(d){if('actual_exposure_us' in d)CAM_ACTUAL.exp=d.actual_exposure_us;if('actual_wb_kelvin' in d)CAM_ACTUAL.wb=d.actual_wb_kelvin;$('expv').innerText=camLabel('exp',$('expn').value);$('wbv').innerText=camLabel('wb',$('wbn').value)}
-async function camget(){let c=await J('/api/camera');camApplyRange('exp',c.exposure_range,100000);camApplyRange('wb',c.wb_range,0);CAM_ACTUAL.exp=c.actual_exposure_us??null;CAM_ACTUAL.wb=c.actual_wb_kelvin??null;for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){let r=$(k[0]),n=$(k[0]+'n');if(c[k[1]]!=null){r.value=c[k[1]];n.value=c[k[1]];$(k[0]+'v').innerText=camLabel(k[0],c[k[1]])}else{n.value='';$(k[0]+'v').innerText=camLabel(k[0],'')}}camApplySupport(c);$('camst').innerText=JSON.stringify(c,null,1)}
-async function camset(save){let body={save:!!save};if(CAM_CAPS.exposure_supported!==false&&$('expn').value!==''&&$('expn').checkValidity())body.exposure_us=Number($('expn').value);if(CAM_CAPS.gain_supported!==false&&$('gainn').value!==''&&$('gainn').checkValidity())body.gain_db=Number($('gainn').value);if(CAM_CAPS.wb_supported!==false&&$('wbn').value!==''&&$('wbn').checkValidity())body.wb_kelvin=Number($('wbn').value);let d=await post('/api/camera',body);camUpdateActual(d);camApplySupport(d);$('camst').innerText=JSON.stringify(d,null,1)}
+async function camget(){let c=await J('/api/camera');camApplyRange('exp',c.exposure_range,100000);camApplyRange('wb',c.wb_range,0);CAM_ACTUAL.exp=c.actual_exposure_us??null;CAM_ACTUAL.wb=c.actual_wb_kelvin??null;if(c.wb_mode)CAM_WB_MODE=c.wb_mode;for(let k of [['exp','exposure_us'],['gain','gain_db'],['wb','wb_kelvin']]){let r=$(k[0]),n=$(k[0]+'n');if(c[k[1]]!=null){r.value=c[k[1]];n.value=c[k[1]];$(k[0]+'v').innerText=camLabel(k[0],c[k[1]])}else{n.value='';$(k[0]+'v').innerText=camLabel(k[0],'')}}camApplySupport(c);$('camst').innerText=JSON.stringify(c,null,1)}
+async function camset(save){let body={save:!!save};if(CAM_CAPS.exposure_supported!==false&&$('expn').value!==''&&$('expn').checkValidity())body.exposure_us=Number($('expn').value);if(CAM_CAPS.gain_supported!==false&&$('gainn').value!==''&&$('gainn').checkValidity())body.gain_db=Number($('gainn').value);if(CAM_CAPS.wb_supported!==false&&CAM_WB_MODE!=='auto_freeze'&&$('wbn').value!==''&&$('wbn').checkValidity())body.wb_kelvin=Number($('wbn').value);let d=await post('/api/camera',body);camUpdateActual(d);camApplySupport(d);$('camst').innerText=JSON.stringify(d,null,1)}
 function camSync(id,source){let r=$(id),n=$(id+'n');if(source==='range')n.value=r.value;else if(n.value!==''&&n.checkValidity())r.value=n.value;$(id+'v').innerText=camLabel(id,n.value)}
 async function camsetOne(key,id){let n=$(id+'n');if(n.disabled)return;if(!n.value||!n.checkValidity()){n.reportValidity();return}let body={};body[key]=n.valueAsNumber;let d=await post('/api/camera',body);camUpdateActual(d);camApplySupport(d);$('camst').innerText=JSON.stringify(d,null,1)}
+async function wbModeSet(save){let m=$('wb_mode').value;let d=await post('/api/camera',{wb_mode:m,save:!!save});if(d.wb_mode)CAM_WB_MODE=d.wb_mode;camUpdateActual(d);camApplySupport(d);$('wb_mode_st').innerText=(save?'已保存 ':'已切换 ')+m;$('camst').innerText=JSON.stringify(d,null,1)}
+async function wbFreezeNow(){$('btn_wb_freeze').disabled=true;$('wb_mode_st').innerText='AWB 收敛中...';try{let d=await post('/api/camera/wb_freeze',{});camUpdateActual(d);camApplySupport(d);$('wb_mode_st').innerText=d.ok?('已冻结 auto_wb='+(d.auto_wb??'-')):('失败: '+(d.error||JSON.stringify(d)));$('camst').innerText=JSON.stringify(d,null,1)}finally{$('btn_wb_freeze').disabled=false}}
 function expPreset(v){if($('expn').disabled)return;$('expn').value=v;camSync('exp','number');camsetOne('exposure_us','exp')}
 async function plset(save){if($('pl_hz').disabled)return;let d=await post('/api/camera/power_line',{hz:Number($('pl_hz').value),save:!!save});$('pl_st').innerText=d.ok?((save?'已保存 ':'已应用 ')+d.hz+'Hz'):('失败: '+(d.error||JSON.stringify(d)));$('camst').innerText=JSON.stringify(d,null,1)}
 async function camreset(){if($('btn_cam_reset').disabled)return;if(!confirm('确定将相机硬件参数恢复为驱动默认值？（不会修改 vision_config.json，重启后仍按配置重新下发）'))return;let d=await post('/api/camera/reset_defaults',{});$('camst').innerText=JSON.stringify(d,null,1)}
@@ -831,14 +834,32 @@ def cmd_web(args):
                 val = None
         return {"supported": supported, "value": val}
 
+    def _read_auto_wb(cam):
+        if cam is None:
+            return None
+        try:
+            fn = getattr(cam, "get_control", None)
+            val = fn("auto_wb") if callable(fn) else None
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+        except Exception:
+            return None
+        return None
+
     def _camera_extra(cam, actual_exposure):
         from vision.config import race_mode as _race_mode
         caps = _cam_caps()
         actual_wb = _safe_read_control(cam, "wb_kelvin")
         baseline = getattr(svc, "camera_baseline", None)
+        wb_mode = str(svc._cam_cfg.get("wb_mode") or "manual").strip().lower()
+        if wb_mode not in ("manual", "auto_freeze"):
+            wb_mode = "manual"
         return {
             "actual_exposure_us": actual_exposure,
             "actual_wb_kelvin": actual_wb,
+            "auto_wb": _read_auto_wb(cam),
+            "wb_mode": wb_mode,
+            "wb_freeze_s": float(svc._cam_cfg.get("wb_freeze_s", 1.5)),
             "gain_supported": _cam_supported("gain_db", caps),
             "wb_supported": _cam_supported("wb_kelvin", caps),
             "exposure_supported": _cam_supported("exposure_us", caps),
@@ -870,8 +891,19 @@ def cmd_web(args):
 
     def camera_set(body):
         from vision.cameras import apply_controls
-        vals = {k: body[k] for k in _CAM_CORE_KEYS if body.get(k) is not None}
         cam = svc.camera
+        extra_persist = {}
+        wb_mode_cur = str(svc._cam_cfg.get("wb_mode") or "manual").strip().lower()
+        if "wb_mode" in body and body.get("wb_mode") is not None:
+            req_mode = str(body.get("wb_mode")).strip().lower()
+            if req_mode not in ("manual", "auto_freeze"):
+                return {"ok": False, "error": "wb_mode 只能是 manual 或 auto_freeze"}
+            extra_persist["wb_mode"] = req_mode
+            wb_mode_cur = req_mode
+        vals = {k: body[k] for k in _CAM_CORE_KEYS if body.get(k) is not None}
+        # In auto_freeze mode, never write wb_temperature accidentally (e.g. changing exposure).
+        if wb_mode_cur == "auto_freeze":
+            vals.pop("wb_kelvin", None)
         unsupported = {}
         supported_vals = {}
         for k, v in vals.items():
@@ -890,15 +922,27 @@ def cmd_web(args):
             elif svc._cam_cfg.get(k) != v:
                 changed[k] = v
         res = apply_controls(cam, changed) if cam and changed else {}
+        if extra_persist.get("wb_mode") == "auto_freeze" and cam is not None:
+            freeze_fn = None
+            try:
+                freeze_fn = getattr(cam, "freeze_white_balance", None)
+            except Exception:
+                freeze_fn = None
+            if callable(freeze_fn):
+                fraw = freeze_fn(settle_s=float(svc._cam_cfg.get("wb_freeze_s", 1.5)))
+                res["wb_kelvin"] = "unsupported" if fraw is None else bool(fraw)
         actual_exposure = _safe_read_control(cam, "exposure_us")
-        persist_vals = dict(supported_vals)
+        persist_vals = {**supported_vals, **extra_persist}
         if "exposure_us" in changed and res.get("exposure_us") is False and actual_exposure is not None:
             persist_vals["exposure_us"] = actual_exposure
         svc._cam_cfg.update(persist_vals)
         # Record only controls actually attempted; unchanged values were deliberately not written.
         record_controls = getattr(svc, "white_map_camera_controls_applied", None)
-        if callable(record_controls) and changed:
-            record_controls(changed, res)
+        rec_changed = dict(changed)
+        if extra_persist.get("wb_mode") == "auto_freeze" and "wb_kelvin" in res:
+            rec_changed["wb_kelvin"] = svc._cam_cfg.get("wb_kelvin")
+        if callable(record_controls) and rec_changed:
+            record_controls(rec_changed, res)
         applied_out = dict(res)
         applied_out.update(unsupported)
         saved = ""
@@ -916,6 +960,44 @@ def cmd_web(args):
             "saved": saved,
             "tip": "不支持的项说明该相机/驱动不能手动控制 (UVC 需关自动曝光)",
         }
+
+    def camera_wb_freeze(body):
+        cam = svc.camera
+        fn = None
+        if cam is not None:
+            try:
+                fn = getattr(cam, "freeze_white_balance", None)
+            except Exception:
+                fn = None
+        if not callable(fn):
+            return {"ok": False, "error": "当前相机不支持 AWB 收敛冻结"}, 409
+        settle_s = body.get("settle_s", svc._cam_cfg.get("wb_freeze_s", 1.5))
+        try:
+            settle_s = float(settle_s)
+            if not (0.0 <= settle_s <= 10.0):
+                raise ValueError
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "settle_s 必须在 0 到 10 秒之间"}, 400
+        raw = fn(settle_s=settle_s)
+        if raw is None:
+            return {"ok": False, "error": "当前模组不支持 auto_wb 冻结"}, 409
+        ok = bool(raw)
+        record_controls = getattr(svc, "white_map_camera_controls_applied", None)
+        if callable(record_controls) and svc._cam_cfg.get("wb_kelvin") is not None:
+            record_controls({"wb_kelvin": svc._cam_cfg.get("wb_kelvin")}, {"wb_kelvin": ok})
+        saved = ""
+        if ok and body.get("save"):
+            from vision.config import DEFAULT_CONFIG_PATH
+            p = os.environ.get("IS_VISION_CONFIG") or DEFAULT_CONFIG_PATH
+            data = _load_json(p, {})
+            data.setdefault("camera", {}).update({"wb_mode": "auto_freeze", "wb_freeze_s": settle_s})
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            svc._cam_cfg["wb_mode"] = "auto_freeze"
+            svc._cam_cfg["wb_freeze_s"] = settle_s
+            saved = p
+        actual_exposure = _safe_read_control(cam, "exposure_us")
+        return {"ok": ok, "saved": saved, **_camera_extra(cam, actual_exposure)}, 200
 
     def camera_reset_defaults():
         from vision.config import race_mode as _race_mode
@@ -1826,6 +1908,9 @@ def cmd_web(args):
                 self._json(res, code)
             elif u == "/api/camera/power_line":
                 res, code = camera_power_line(self._body())
+                self._json(res, code)
+            elif u == "/api/camera/wb_freeze":
+                res, code = camera_wb_freeze(self._body())
                 self._json(res, code)
             elif u == "/api/preview-wb":
                 try:

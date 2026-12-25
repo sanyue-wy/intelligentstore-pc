@@ -581,8 +581,13 @@ class PhysicalCamera(BaseCamera):
             return False, self._g_ctrl_raw(cid)
         rb = self._g_ctrl_raw(cid)
         caps = getattr(self, "capabilities", None)
-        if isinstance(caps, dict) and isinstance(caps.get(name), dict) and rb is not None:
-            caps[name]["value"] = rb
+        if isinstance(caps, dict) and rb is not None:
+            if isinstance(caps.get(name), dict):
+                caps[name]["value"] = rb
+            if name == "exposure_auto" and isinstance(caps.get("exposure_absolute"), dict):
+                caps["exposure_absolute"]["inactive"] = (rb != 1)
+            elif name == "auto_wb" and isinstance(caps.get("wb_temperature"), dict):
+                caps["wb_temperature"]["inactive"] = (rb == 1)
         return (rb == target), rb
 
     def set_gain(self, gain_db) -> Optional[bool]:
@@ -651,6 +656,39 @@ class PhysicalCamera(BaseCamera):
             return ok and abs(rb - target) <= 0.5
         except Exception:
             return False
+
+    def freeze_white_balance(self, settle_s: float = 1.5) -> Optional[bool]:
+        """AWB 收敛冻结: 先开 auto_wb=1 并持续读帧让 ISP 收敛, 再写 auto_wb=0 锁死。
+
+        刻意不写 wb_temperature, 规避部分 UVC 模组 (如 1BCF:2281) 手动色温滞回/偏青 bug。
+        不支持 V4L2 auto_wb 控制时返回 None。
+        """
+        if not self._has_v4l2_ctrl():
+            return None
+        caps = getattr(self, "capabilities", None)
+        if isinstance(caps, dict) and "auto_wb" in caps and caps["auto_wb"] is None:
+            return None
+        ok_on, rb_on = self.set_control("auto_wb", 1)
+        if not (ok_on and rb_on == 1):
+            return False
+        try:
+            dur = float(settle_s)
+        except (TypeError, ValueError):
+            dur = 1.5
+        dur = max(0.0, min(10.0, dur))
+        if dur > 0.0:
+            deadline = time.monotonic() + dur
+            cap = getattr(self, "_cap", None)
+            while time.monotonic() < deadline:
+                if cap is not None:
+                    try:
+                        cap.read()
+                    except Exception:
+                        time.sleep(0.05)
+                else:
+                    time.sleep(0.05)
+        ok_off, rb_off = self.set_control("auto_wb", 0)
+        return bool(ok_off and rb_off == 0)
 
     def get_white_balance_kelvin(self) -> Optional[int]:
         """自动白平衡开启或不支持时返回 None, 否则返回当前色温回读值 (K)。"""

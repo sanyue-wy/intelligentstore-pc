@@ -75,7 +75,7 @@ STM32 智能分拣系统 - 视觉模块接口契约 (Vision Interfaces)
     可选实现 (默认安全空实现, 返回 False 表示不支持; UVC 按运行时能力探测提供):
         set_exposure(us) / set_gain(db) [不支持时可返回 None] / set_white_balance(kelvin|None=自动)
         probe_controls() / get_control(name) / set_control(name, value) / capabilities
-        get_exposure_us() / get_white_balance_kelvin()
+        get_exposure_us() / get_white_balance_kelvin() / freeze_white_balance(settle_s=1.5)
         apply_baseline(baseline, power_line_hz=50) / reset_to_driver_defaults()
         调用方一律用 getattr(cam, "xxx", None) 判断可选方法是否存在。
         info -> CameraInfo  (型号/序列号/分辨率/是否硬件触发 ...)
