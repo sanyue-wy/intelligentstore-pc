@@ -25,6 +25,7 @@ class DebugHTTPTest(unittest.TestCase):
         self.server = Mock()
         self.flow = Mock()
         self.flow.get_slot_image.return_value = None
+        self.flow.get_scan_image.return_value = None
         self.flow.restart_full.return_value = {"ok": True}
         self.flow.snapshot.return_value = {}
         self.flow.running.return_value = False
@@ -258,6 +259,74 @@ class DebugHTTPTest(unittest.TestCase):
         run_text = real_pages.page("/run")
         self.assertIn("/static/screen_grid.js", run_text)
         self.assertNotIn("function renderScreen", run_text)
+
+    def test_flow_scan_image_route(self):
+        # 扫描前 404
+        self.flow.get_scan_image.return_value = None
+        self.assertEqual(self.request("GET", "/api/flow/scan_image.jpg")[0], 404)
+
+        # 非法 kind / id 404
+        self.flow.get_scan_image.reset_mock()
+        for bad_q in ("kind=bad", "id=0", "id=-1", "id=abc", "id=1.5", "id=1&kind=nope"):
+            with self.subTest(query=bad_q):
+                code, _, _ = self.request("GET", f"/api/flow/scan_image.jpg?{bad_q}")
+                self.assertEqual(code, 404)
+        self.flow.get_scan_image.assert_not_called()
+
+        # 扫描后 200 + image/jpeg + Cache-Control: no-store
+        jpg = b"\xff\xd8\xff\xe0TEST\xff\xd9"
+        self.flow.get_scan_image.return_value = jpg
+        code, head, data = self.request("GET", "/api/flow/scan_image.jpg?id=3&kind=raw")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Content-Type: image/jpeg", head)
+        self.assertIn(b"Cache-Control: no-store", head)
+        self.assertEqual(data, jpg)
+        self.flow.get_scan_image.assert_called_with(3, "raw")
+
+        # 默认 kind=annotated、缺省 id=None
+        self.flow.get_scan_image.reset_mock()
+        code, _, _ = self.request("GET", "/api/flow/scan_image.jpg")
+        self.assertEqual(code, 200)
+        self.flow.get_scan_image.assert_called_with(None, "annotated")
+
+    def test_flow_page_html_markers_and_offline(self):
+        import importlib.util
+        pages_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages.py")
+        spec = importlib.util.spec_from_file_location("_real_webui_pages_flow", pages_path)
+        real_pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real_pages)
+        server = Mock()
+        with ExitStack() as fakes:
+            fakes.enter_context(patch.object(self.tool, "build_service", return_value=self.svc))
+            fakes.enter_context(patch.object(self.tool, "ThreadingHTTPServer", server))
+            fakes.enter_context(patch.object(self.tool, "_competition_running", return_value=False))
+            fakes.enter_context(patch.dict(os.environ, {"IS_WEB_HOST": ""}))
+            fakes.enter_context(patch.object(sys, "argv", ["vision_tool.py", "web"]))
+            fakes.enter_context(patch.dict(sys.modules, {
+                "UI.run_report": SimpleNamespace(RUNS_DIR="unused", list_runs=Mock()),
+                "communication": SimpleNamespace(create_comm_client=Mock()),
+                "webui.comm_debug": SimpleNamespace(CommDebug=Mock()),
+                "webui.flow_debug": SimpleNamespace(FlowDebug=Mock(return_value=self.flow)),
+                "webui.pages": real_pages,
+                "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
+                "webui": SimpleNamespace(pages=real_pages),
+            }))
+            with self.assertLogs(self.tool.log, "INFO"):
+                self.tool.main()
+        handler = server.call_args.args[1]
+        raw = io.BytesIO(b"GET /flow HTTP/1.0\r\n\r\n")
+        reply = io.BytesIO()
+        with patch.object(handler, "setup", lambda h: vars(h).update(rfile=raw, wfile=reply)), \
+             patch.object(handler, "finish", lambda h: None):
+            handler(None, ("127.0.0.1", 1), None)
+        head, _, body = reply.getvalue().partition(b"\r\n\r\n")
+        self.assertEqual(int(head.split()[1]), 200)
+        html = body.decode("utf-8")
+        for marker in ("flowImg", "flowOverlay", "snapStrip", "imgModal", "snapMetaBadge",
+                       'id="targets"', 'id="slots"', 'id="log"'):
+            self.assertIn(marker, html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
 
 
 if __name__ == "__main__":

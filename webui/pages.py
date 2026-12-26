@@ -133,50 +133,661 @@ ports();poll(refresh,700);
 
 # ------------------------------------------------------------------ 流程调试
 _FLOW_BODY = """
-<div class="row">
+<div class="row flow-actionbar">
   <button class="btn primary" onclick="step('scan')">扫描一次</button>
   <button class="btn" onclick="step('plan')">规划一次</button>
   <button class="btn" onclick="step('exec')">执行一件</button>
   <button class="btn warn" onclick="step('shake')">抖料</button>
   <button class="btn ghost" onclick="step('reset')">重置</button>
   <span id="connbadge" class="badge">--</span>
+  <span class="flow-spacer"></span>
+  <span id="snapMetaBadge" class="badge mono">未扫描</span>
 </div>
-<div class="grid2" style="margin-top:12px">
-  <div class="card"><h3>识别结果</h3><table id="targets"></table></div>
-  <div class="card"><h3>料盒 / 规划</h3>
-    <div id="slots" class="mono"></div>
-    <div id="warn" class="warn" style="margin-top:6px"></div>
-    <h3 style="margin-top:12px">选中 / 上次结果</h3><pre id="chosen" class="mono muted"></pre></div>
+<div class="flow-layout">
+  <div class="card">
+    <div class="flow-bar">
+      <h3 style="margin:0">算法画面 <span class="sub" id="flowViewSub">定格快照</span></h3>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div class="flow-seg" id="flowViewSeg">
+          <button type="button" data-view="annotated" class="on">标注图</button>
+          <button type="button" data-view="raw">原图</button>
+          <button type="button" data-view="roi">ROI</button>
+          <button type="button" data-view="filter">过滤</button>
+          <button type="button" data-view="infer" id="btnViewInfer" style="display:none">推理图</button>
+        </div>
+        <button type="button" class="btn sm ghost" id="btnFlowZoom" onclick="openFlowModal()">放大</button>
+      </div>
+    </div>
+    <div class="flow-toggles" id="flowToggles">
+      <label id="lblOvRoi"><input type="checkbox" id="ovRoi" checked> 托盘 ROI <span id="flowRoiMode" class="flow-roi-tag" style="display:none"></span></label>
+      <label id="lblOvBox"><input type="checkbox" id="ovBox"> 检测框/编号</label>
+      <label id="lblOvCoord"><input type="checkbox" id="ovCoord"> 坐标 (mm)</label>
+      <label id="lblOvReject"><input type="checkbox" id="ovReject"> 被过滤候选</label>
+    </div>
+    <div class="flow-img-wrap" id="flowImgWrap">
+      <img id="flowImg" alt="扫描算法画面">
+      <canvas id="flowOverlay" class="flow-overlay"></canvas>
+      <div id="flowEmpty" class="flow-img-empty">尚无扫描快照，请先点『扫描一次』</div>
+    </div>
+    <div id="flowInspect" class="flow-inspect mono muted">点击画布目标或右侧表格行查看详情</div>
+    <div id="snapStrip" class="flow-snap-strip"></div>
+  </div>
+  <div class="flow-side">
+    <div class="card">
+      <h3>识别结果 <span class="sub" id="targetsSub"></span></h3>
+      <div class="flow-table-wrap"><table id="targets"></table></div>
+    </div>
+    <div class="card">
+      <h3>料盒 / 规划</h3>
+      <div id="slots" class="flow-slot-grid"></div>
+      <div id="warn" class="warn" style="margin-top:6px;font-size:12px"></div>
+      <h3 style="margin-top:10px">选中 / 上次结果</h3>
+      <pre id="chosen" class="mono muted flow-chosen-pre"></pre>
+    </div>
+  </div>
 </div>
-<div class="card" style="margin-top:12px"><h3>流程事件</h3><div class="log" id="log"></div></div>
+<div class="card" style="margin-top:12px">
+  <div class="card-hdr">
+    <h3>流程事件</h3>
+    <div class="log-tools">
+      <button type="button" class="btn sm ghost" id="btnFlowCopyLog" onclick="copyFlowLog()">复制日志</button>
+      <button type="button" class="btn sm ghost" id="btnFlowClearLog" onclick="clearFlowLog()">清屏</button>
+    </div>
+  </div>
+  <div class="log flow-log" id="log"></div>
+</div>
+<div id="imgModal" class="flow-modal" aria-hidden="true">
+  <div class="flow-modal-box">
+    <div class="flow-modal-hdr">
+      <span id="modalMeta" class="mono muted" style="font-size:12px">未扫描</span>
+      <div class="flow-seg" id="modalViewSeg">
+        <button type="button" data-view="annotated" class="on">标注图</button>
+        <button type="button" data-view="raw">原图</button>
+        <button type="button" data-view="roi">ROI</button>
+        <button type="button" data-view="filter">过滤</button>
+        <button type="button" data-view="infer" id="btnModalInfer" style="display:none">推理图</button>
+      </div>
+      <button type="button" class="btn sm ghost" onclick="closeFlowModal()">关闭 (Esc)</button>
+    </div>
+    <div class="flow-modal-wrap">
+      <div class="flow-modal-stage">
+        <img id="flowModalImg" alt="放大算法画面">
+        <canvas id="flowModalOverlay"></canvas>
+      </div>
+    </div>
+    <div id="flowModalInspect" class="flow-inspect mono muted" style="margin-top:0">点击目标查看详情</div>
+  </div>
+</div>
 """
 
 _FLOW_JS = """
+let flowState=null,activeSnapId=0,followLatest=true,viewMode='annotated';
+let ovPref={roi:true,box:true,coord:true,reject:false};
+let selectedTargetId=null,selectedReject=null;
+let lastImgKey='',lastModalImgKey='',modalOpen=false;
+let lastEvents=[],logClearedMarker=null,lastLogKey='';
+let imgLoadErr=false;
+
+function findSnap(d,id){
+  let list=(d&&d.scan_snapshots)||[];
+  for(let i=0;i<list.length;i++){if(list[i].id===id)return list[i];}
+  return null;
+}
+function activeSnap(){return findSnap(flowState,activeSnapId);}
+function viewKind(mode){return mode==='annotated'?'annotated':(mode==='infer'?'infer':'raw');}
+function slotLabel(snap,prefix){
+  if(!snap||snap.planned_slot===null||snap.planned_slot===undefined)return '';
+  return (prefix||'')+(snap.slot_assigned?'':'预计 ')+snap.planned_slot+'号盒';
+}
+function targetStatus(t,snap){
+  let done=snap&&Array.isArray(snap.done_ids)&&snap.done_ids.indexOf(t.id)>=0;
+  if(done){
+    let sl=(snap.chosen_id===t.id&&snap.planned_slot!=null)?(' → '+slotLabel(snap,'')):'';
+    return '已抓取'+sl;
+  }
+  if(snap&&snap.chosen_id===t.id){
+    let sl=snap.planned_slot!=null?(' → '+slotLabel(snap,'')):'';
+    return '拟抓'+sl;
+  }
+  if(t.auto_pick_allowed===false){
+    return '待确认'+(t.auto_pick_reason?' ('+t.auto_pick_reason+')':'');
+  }
+  return '待抓';
+}
+function fmtInspect(){
+  let snap=activeSnap();
+  let txt='点击画布目标或右侧表格行查看详情';
+  let cls='flow-inspect mono muted';
+  if(selectedReject){
+    let r=selectedReject;
+    txt=r.kind==='limit'
+      ?('越界拦截 LIMIT · 像素('+escNum(r.u)+','+escNum(r.v)+') · 世界('+escNum(r.x_mm)+','+escNum(r.y_mm)+') mm · '+(r.reason||''))
+      :('检测过滤 · '+(r.class_name||'')+' · '+(r.reason||'')+(r.phase?' · '+r.phase:''));
+    cls='flow-inspect mono';
+  }else if(snap&&selectedTargetId!==null){
+    let ts=activeTableTargets();
+    let t=null;
+    for(let i=0;i<ts.length;i++){if(ts[i].id===selectedTargetId){t=ts[i];break;}}
+    if(!t){
+      let st=snap.targets||[];
+      for(let i=0;i<st.length;i++){if(st[i].id===selectedTargetId){t=st[i];break;}}
+    }
+    if(t){
+      let c=(t.conf!==undefined&&t.conf!==null)?Number(t.conf).toFixed(2):'-';
+      txt='#'+t.id+' '+(t.label||t.class||'-')+' · '+c+
+        ' · 像素('+escNum(t.u)+','+escNum(t.v)+')'+
+        ' · 世界('+escNum(t.x_mm)+','+escNum(t.y_mm)+') mm'+
+        ' · '+targetStatus(t,snap);
+      cls='flow-inspect mono';
+    }
+  }
+  $('flowInspect').innerText=txt;$('flowInspect').className=cls;
+  $('flowModalInspect').innerText=txt;$('flowModalInspect').className=cls+'';
+  $('flowModalInspect').style.marginTop='0';
+}
+function escNum(v){
+  if(v===undefined||v===null||v===''||isNaN(Number(v)))return '-';
+  let n=Number(v);
+  return Math.abs(n-Math.round(n))<0.05?String(Math.round(n)):n.toFixed(1);
+}
+function activeTableTargets(){
+  if(!flowState)return [];
+  let snap=activeSnap();
+  let latestId=flowState.latest_scan_id||0;
+  if(snap&&snap.id!==latestId)return snap.targets||[];
+  return flowState.targets||[];
+}
+function syncControls(){
+  let snap=activeSnap();
+  let hasInfer=!!(snap&&snap.has_infer);
+  $('btnViewInfer').style.display=hasInfer?'':'none';
+  $('btnModalInfer').style.display=hasInfer?'':'none';
+  if(viewMode==='infer'&&!hasInfer)viewMode='annotated';
+  let sets=[$('flowViewSeg'),$('modalViewSeg')];
+  for(let s=0;s<sets.length;s++){
+    let bs=sets[s].querySelectorAll('button[data-view]');
+    for(let i=0;i<bs.length;i++){bs[i].classList.toggle('on',bs[i].getAttribute('data-view')===viewMode);}
+  }
+  let isAnn=viewMode==='annotated',isInf=viewMode==='infer',isFlt=viewMode==='filter';
+  let roiEl=$('ovRoi'),boxEl=$('ovBox'),crdEl=$('ovCoord'),rejEl=$('ovReject');
+  roiEl.disabled=isInf;roiEl.checked=!isInf&&(viewMode==='roi'||ovPref.roi);
+  boxEl.disabled=isAnn||isInf;boxEl.checked=!(isAnn||isInf)&&ovPref.box;
+  crdEl.disabled=isAnn||isInf;crdEl.checked=!(isAnn||isInf)&&ovPref.coord;
+  rejEl.disabled=isInf;rejEl.checked=!isInf&&(isFlt||ovPref.reject);
+  $('lblOvRoi').classList.toggle('flow-disabled',roiEl.disabled);
+  $('lblOvBox').classList.toggle('flow-disabled',boxEl.disabled);
+  $('lblOvCoord').classList.toggle('flow-disabled',crdEl.disabled);
+  $('lblOvReject').classList.toggle('flow-disabled',rejEl.disabled);
+  let rm=(snap&&snap.roi_mode)||'';
+  let rtag=$('flowRoiMode');
+  if(rm){
+    rtag.style.display='';
+    rtag.innerText=rm;
+    rtag.title=rm==='conservative'?'conservative 下框出界为「待确认」，不会被删掉':'center_px 模式按中心点判定 ROI';
+  }else{rtag.style.display='none';}
+  $('flowViewSub').innerText=snap?('快照 #'+snap.id+' · '+(snap.time||'')):'定格快照';
+}
+function updateImgEl(img,snap,mode,isModal){
+  let kind=viewKind(mode);
+  let hasImg=snap&&((kind==='annotated'&&(snap.has_ann||snap.has_raw))||(kind==='raw'&&snap.has_raw)||(kind==='infer'&&snap.has_infer));
+  if(!snap||!hasImg){
+    if(isModal){if(lastModalImgKey!==''){lastModalImgKey='';img.removeAttribute('src');}}
+    else{if(lastImgKey!==''){lastImgKey='';img.removeAttribute('src');}}
+    return false;
+  }
+  let key=snap.id+'|'+kind;
+  let prev=isModal?lastModalImgKey:lastImgKey;
+  if(key!==prev){
+    if(isModal)lastModalImgKey=key;
+    else{lastImgKey=key;imgLoadErr=false;}
+    img.src='/api/flow/scan_image.jpg?id='+encodeURIComponent(snap.id)+'&kind='+encodeURIComponent(kind);
+  }
+  return true;
+}
+function syncCanvas(img,cv){
+  if(!img||!cv)return;
+  let w=img.clientWidth,h=img.clientHeight;
+  if(!w||!h)return;
+  let dpr=window.devicePixelRatio||1;
+  let cw=Math.round(w*dpr),ch=Math.round(h*dpr);
+  if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+  cv.style.width=w+'px';cv.style.height=h+'px';
+}
+function drawTag(ctx,text,x,y,bg,fg,cw,ch){
+  ctx.font='12px ui-monospace, Consolas, monospace';
+  let pad=4,tw=ctx.measureText(text).width+pad*2,th=18;
+  let tx=Math.max(2,Math.min(cw-tw-2,x));
+  let ty=y-th-2;
+  if(ty<2)ty=Math.min(ch-th-2,Math.max(2,y+2));
+  ctx.fillStyle=bg;
+  ctx.fillRect(tx,ty,tw,th);
+  ctx.fillStyle=fg;
+  ctx.fillText(text,tx+pad,ty+13);
+}
+function drawOverlay(img,cv,snap,mode){
+  if(!img||!cv)return;
+  syncCanvas(img,cv);
+  let ctx=cv.getContext('2d');
+  if(!ctx)return;
+  let dpr=window.devicePixelRatio||1;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,cv.width/dpr,cv.height/dpr);
+  if(!img.clientWidth||!img.clientHeight||!snap||!snap.width||!snap.height)return;
+  if(mode==='infer')return;
+  let cw=img.clientWidth,ch=img.clientHeight;
+  let sx=cw/snap.width,sy=ch/snap.height;
+  let isAnn=mode==='annotated';
+  let poly=Array.isArray(snap.roi_poly)?snap.roi_poly:[];
+  if(poly.length>=3){
+    if(mode==='roi'){
+      ctx.save();
+      ctx.fillStyle='rgba(0,0,0,0.52)';
+      ctx.beginPath();
+      ctx.rect(0,0,cw,ch);
+      ctx.moveTo(poly[0][0]*sx,poly[0][1]*sy);
+      for(let i=1;i<poly.length;i++)ctx.lineTo(poly[i][0]*sx,poly[i][1]*sy);
+      ctx.closePath();
+      ctx.fill('evenodd');
+      ctx.restore();
+    }
+    if(mode==='roi'||ovPref.roi){
+      ctx.save();
+      ctx.strokeStyle=mode==='roi'?'#22d3ee':'rgba(34,211,238,0.88)';
+      ctx.lineWidth=mode==='roi'?2:1.5;
+      ctx.setLineDash(snap.roi_mode==='conservative'?[6,4]:[]);
+      ctx.beginPath();
+      ctx.moveTo(poly[0][0]*sx,poly[0][1]*sy);
+      for(let i=1;i<poly.length;i++)ctx.lineTo(poly[i][0]*sx,poly[i][1]*sy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      let rtxt='ROI'+(snap.roi_mode?' ('+snap.roi_mode+')':'');
+      drawTag(ctx,rtxt,poly[0][0]*sx,poly[0][1]*sy,'rgba(8,47,73,0.85)','#7dd3fc',cw,ch);
+      ctx.restore();
+    }
+  }
+  let showRej=mode==='filter'||ovPref.reject;
+  if(showRej){
+    let drej=snap.det_rejects||[];
+    for(let i=0;i<drej.length;i++){
+      let r=drej[i];
+      if(!r||!Array.isArray(r.bbox)||r.bbox.length!==4)continue;
+      let x1=r.bbox[0]*sx,y1=r.bbox[1]*sy,x2=r.bbox[2]*sx,y2=r.bbox[3]*sy;
+      ctx.save();
+      ctx.strokeStyle='#fb923c';
+      ctx.lineWidth=2;
+      ctx.setLineDash([5,3]);
+      ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+      ctx.setLineDash([]);
+      let lb=(r.class_name?r.class_name+' ':'')+(r.reason||'reject');
+      drawTag(ctx,lb,x1,y1,'rgba(124,45,18,0.9)','#ffedd5',cw,ch);
+      ctx.restore();
+    }
+    if(!isAnn){
+      let lrej=snap.limit_rejects||[];
+      for(let i=0;i<lrej.length;i++){
+        let r=lrej[i];
+        if(!r||r.u===undefined||r.v===undefined)continue;
+        let px=r.u*sx,py=r.v*sy,arm=8;
+        ctx.save();
+        ctx.strokeStyle='#ef4444';
+        ctx.lineWidth=2.5;
+        ctx.beginPath();
+        ctx.moveTo(px-arm,py-arm);ctx.lineTo(px+arm,py+arm);
+        ctx.moveTo(px-arm,py+arm);ctx.lineTo(px+arm,py-arm);
+        ctx.stroke();
+        drawTag(ctx,'LIMIT',px+8,py-2,'rgba(127,29,29,0.9)','#fecaca',cw,ch);
+        ctx.restore();
+      }
+    }
+  }
+  let ts=snap.targets||[];
+  let doneIds=Array.isArray(snap.done_ids)?snap.done_ids:[];
+  for(let i=0;i<ts.length;i++){
+    let t=ts[i];
+    let hasBb=Array.isArray(t.bbox)&&t.bbox.length===4;
+    let x1=hasBb?t.bbox[0]*sx:(t.u-14)*sx;
+    let y1=hasBb?t.bbox[1]*sy:(t.v-14)*sy;
+    let x2=hasBb?t.bbox[2]*sx:(t.u+14)*sx;
+    let y2=hasBb?t.bbox[3]*sy:(t.v+14)*sy;
+    let bw=Math.max(4,x2-x1),bh=Math.max(4,y2-y1);
+    let isDone=doneIds.indexOf(t.id)>=0;
+    let isChosen=snap.chosen_id!==null&&snap.chosen_id!==undefined&&t.id===snap.chosen_id;
+    let isPending=t.auto_pick_allowed===false;
+    let isSel=selectedTargetId!==null&&t.id===selectedTargetId;
+    if(!isAnn&&!isDone&&!isChosen&&!isSel){
+      ctx.save();
+      if(isPending){
+        ctx.strokeStyle='#94a3b8';ctx.lineWidth=2;ctx.setLineDash([5,4]);
+        ctx.strokeRect(x1,y1,bw,bh);ctx.setLineDash([]);
+        if(ovPref.box){
+          drawTag(ctx,'#'+t.id+' 待确认 '+(t.auto_pick_reason||''),x1,y1,'rgba(30,41,59,0.88)','#cbd5e1',cw,ch);
+        }
+      }else if(ovPref.box){
+        ctx.strokeStyle='#38bdf8';ctx.lineWidth=1.8;
+        ctx.strokeRect(x1,y1,bw,bh);
+        drawTag(ctx,'#'+t.id+' '+(t.label||t.class||''),x1,y1,'rgba(12,74,110,0.85)','#e0f2fe',cw,ch);
+      }
+      if(ovPref.coord){
+        drawTag(ctx,'('+escNum(t.x_mm)+','+escNum(t.y_mm)+')mm',x1,y2+20,'rgba(15,23,42,0.82)','#93c5fd',cw,ch);
+      }
+      ctx.restore();
+    }
+    if(isDone){
+      ctx.save();
+      ctx.strokeStyle='#35c46b';ctx.lineWidth=3;ctx.setLineDash([6,4]);
+      ctx.strokeRect(x1,y1,bw,bh);ctx.setLineDash([]);
+      let sl=(isChosen&&snap.planned_slot!=null)?(' → '+slotLabel(snap,'')):'';
+      drawTag(ctx,'已抓取 #'+t.id+sl,x1,y1,'rgba(20,83,45,0.92)','#bbf7d0',cw,ch);
+      if(!isAnn&&ovPref.coord)drawTag(ctx,'('+escNum(t.x_mm)+','+escNum(t.y_mm)+')mm',x1,y2+20,'rgba(15,23,42,0.82)','#86efac',cw,ch);
+      ctx.restore();
+    }else if(isChosen){
+      ctx.save();
+      ctx.strokeStyle='#facc15';ctx.lineWidth=3.5;
+      ctx.strokeRect(x1,y1,bw,bh);
+      let sl=snap.planned_slot!=null?(' → '+slotLabel(snap,'')):'';
+      drawTag(ctx,'★ #'+t.id+' '+(t.label||t.class||'')+sl,x1,y1,'rgba(113,63,18,0.94)','#fef08a',cw,ch);
+      if(!isAnn&&ovPref.coord)drawTag(ctx,'('+escNum(t.x_mm)+','+escNum(t.y_mm)+')mm',x1,y2+20,'rgba(15,23,42,0.82)','#fde047',cw,ch);
+      ctx.restore();
+    }
+    if(isSel){
+      ctx.save();
+      ctx.strokeStyle='#3b82f6';ctx.lineWidth=3.5;
+      let pad=(isChosen||isDone)?3:0;
+      ctx.strokeRect(x1-pad,y1-pad,bw+pad*2,bh+pad*2);
+      ctx.restore();
+    }
+  }
+}
+function redrawAll(){
+  let snap=activeSnap();
+  drawOverlay($('flowImg'),$('flowOverlay'),snap,viewMode);
+  if(modalOpen)drawOverlay($('flowModalImg'),$('flowModalOverlay'),snap,viewMode);
+}
+function renderSnapStrip(d){
+  let list=(d&&d.scan_snapshots)||[];
+  let latestId=(d&&d.latest_scan_id)||0;
+  let el=$('snapStrip');
+  if(!list.length){el.innerHTML='';return;}
+  el.innerHTML=list.map(function(s){
+    let cls='flow-snap-chip'+(s.id===activeSnapId?' on':'')+(s.id===latestId?' latest':'');
+    let n=(s.targets||[]).length;
+    return '<button type="button" class="'+cls+'" data-snap-id="'+s.id+'">#'+s.id+' ('+n+'件 · '+esc(s.time||'')+')</button>';
+  }).join('');
+}
+function renderMeta(d){
+  let snap=activeSnap();
+  let txt='未扫描';
+  if(snap){
+    let sz=(snap.width&&snap.height)?(' · '+snap.width+'×'+snap.height):'';
+    txt='快照 #'+snap.id+' · '+(snap.time||'')+sz;
+  }
+  $('snapMetaBadge').innerText=txt;
+  $('modalMeta').innerText=txt;
+  let empty=$('flowEmpty');
+  let kind=viewKind(viewMode);
+  let hasImg=snap&&((kind==='annotated'&&(snap.has_ann||snap.has_raw))||(kind==='raw'&&snap.has_raw)||(kind==='infer'&&snap.has_infer));
+  if(!snap){empty.style.display='';empty.innerText='尚无扫描快照，请先点『扫描一次』';}
+  else if(imgLoadErr||!hasImg){empty.style.display='';empty.innerText='当前快照没有'+({annotated:'标注图',raw:'原图',infer:'推理图'}[kind]||'图像');}
+  else{empty.style.display='none';}
+}
+function renderTable(d){
+  let snap=activeSnap();
+  let latestId=(d&&d.latest_scan_id)||0;
+  let isHist=!!(snap&&snap.id!==latestId);
+  $('targetsSub').innerText=snap?(isHist?('快照 #'+snap.id+'（历史）'):('快照 #'+snap.id)):'';
+  let ts=activeTableTargets();
+  let doneIds=(snap&&Array.isArray(snap.done_ids))?snap.done_ids:[];
+  let chosenId=snap?snap.chosen_id:null;
+  let rows=ts.map(function(t){
+    let cls=['flow-row'];
+    let isDone=doneIds.indexOf(t.id)>=0;
+    if(chosenId!==null&&chosenId!==undefined&&t.id===chosenId)cls.push('flow-row-chosen');
+    if(isDone)cls.push('flow-row-done');
+    if(selectedTargetId!==null&&t.id===selectedTargetId)cls.push('flow-row-sel');
+    if(t.auto_pick_allowed===false)cls.push('flow-row-pending');
+    return '<tr class="'+cls.join(' ')+'" data-tid="'+esc(t.id)+'">'+
+      '<td>'+esc(t.id)+'</td><td>'+esc(t.label)+'</td><td>'+esc(t.class)+'</td>'+
+      '<td>'+(Number(t.conf)||0).toFixed(2)+'</td>'+
+      '<td>'+escNum(t.u)+','+escNum(t.v)+'</td>'+
+      '<td>'+escNum(t.x_mm)+','+escNum(t.y_mm)+'</td></tr>';
+  }).join('');
+  $('targets').innerHTML='<tr><th>#</th><th>名称</th><th>类别</th><th>置信</th><th>像素</th><th>mm</th></tr>'+
+    (rows||'<tr><td colspan=6 class="muted">(无, 先扫描)</td></tr>');
+}
+function renderSlots(d){
+  let slots=(d&&d.slots)||{};
+  let html='';
+  for(let k=1;k<=6;k++){
+    let v=slots[String(k)];
+    if(v){
+      html+='<div class="flow-slot has"><span class="flow-slot-idx">'+k+'号盒</span>'+
+        '<span class="flow-slot-val" title="'+esc(v.label)+' ×'+esc(v.count)+'">'+esc(v.label)+' ×'+esc(v.count)+'</span></div>';
+    }else{
+      html+='<div class="flow-slot empty"><span class="flow-slot-idx">'+k+'号盒</span>'+
+        '<span class="flow-slot-val">空</span></div>';
+    }
+  }
+  $('slots').innerHTML=html;
+}
+function hasLogSelection(){
+  let sel=window.getSelection&&window.getSelection();
+  if(!sel||sel.isCollapsed||!sel.toString())return false;
+  let box=$('log');
+  if(!box)return false;
+  return (sel.anchorNode&&box.contains(sel.anchorNode))||(sel.focusNode&&box.contains(sel.focusNode));
+}
+function visibleEvents(evs){
+  if(!logClearedMarker)return evs;
+  if(evs.length<logClearedMarker.len){logClearedMarker=null;return evs;}
+  let idx=-1;
+  for(let i=evs.length-1;i>=0;i--){
+    if((evs[i].t+'|'+evs[i].msg)===logClearedMarker.tailKey){idx=i;break;}
+  }
+  if(idx>=0)return evs.slice(idx+1);
+  return evs.slice(logClearedMarker.len);
+}
+function renderFlowLog(evs){
+  let shown=visibleEvents(evs||[]);
+  let tail=shown.length?shown[shown.length-1]:null;
+  let key=shown.length+'|'+(tail?(tail.t+'|'+tail.msg):'')+'|'+(logClearedMarker?logClearedMarker.len:0);
+  if(hasLogSelection()||key===lastLogKey)return;
+  lastLogKey=key;
+  $('log').innerHTML=shown.map(function(e){
+    return '<div class="'+(e.level==='error'?'bad':e.level==='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>';
+  }).join('');
+}
+async function copyText(text,okMsg){
+  let ok=false;
+  if(navigator.clipboard&&window.isSecureContext){
+    try{await navigator.clipboard.writeText(text);ok=true;}catch(e){}
+  }
+  if(!ok){
+    try{
+      let ta=document.createElement('textarea');
+      ta.value=text;ta.setAttribute('readonly','');
+      ta.style.position='fixed';ta.style.left='-9999px';
+      document.body.appendChild(ta);ta.select();
+      ok=document.execCommand('copy');
+      document.body.removeChild(ta);
+    }catch(e){ok=false;}
+  }
+  toast(ok?okMsg:'复制失败，请手动拖选复制',ok);
+}
+function copyFlowLog(){
+  let shown=visibleEvents(lastEvents);
+  if(!shown.length){toast('没有可复制的日志',false);return;}
+  let txt=shown.map(function(e){return '['+Number(e.t||0).toFixed(1)+'] '+String(e.level||'info').toUpperCase()+' '+(e.msg||'');}).join('\\n');
+  copyText(txt,'已复制流程日志');
+}
+function clearFlowLog(){
+  if(!lastEvents.length){logClearedMarker=null;}
+  else{
+    let last=lastEvents[lastEvents.length-1];
+    logClearedMarker={len:lastEvents.length,tailKey:last.t+'|'+last.msg};
+  }
+  lastLogKey='';
+  renderFlowLog(lastEvents);
+}
+function setViewMode(m){
+  viewMode=m;
+  syncControls();
+  let snap=activeSnap();
+  updateImgEl($('flowImg'),snap,viewMode,false);
+  if(modalOpen)updateImgEl($('flowModalImg'),snap,viewMode,true);
+  renderMeta(flowState);
+  redrawAll();
+}
+function openFlowModal(){
+  modalOpen=true;
+  let m=$('imgModal');m.classList.add('open');m.setAttribute('aria-hidden','false');
+  syncControls();
+  let snap=activeSnap();
+  updateImgEl($('flowModalImg'),snap,viewMode,true);
+  renderMeta(flowState);
+  fmtInspect();
+  setTimeout(redrawAll,30);
+}
+function closeFlowModal(){
+  modalOpen=false;
+  let m=$('imgModal');m.classList.remove('open');m.setAttribute('aria-hidden','true');
+}
+function hitTestCanvas(ev,img){
+  let snap=activeSnap();
+  if(!snap||!snap.width||!snap.height||!img.clientWidth||!img.clientHeight)return;
+  let r=img.getBoundingClientRect();
+  if(!r.width||!r.height)return;
+  let u=(ev.clientX-r.left)/r.width*snap.width;
+  let v=(ev.clientY-r.top)/r.height*snap.height;
+  let ts=snap.targets||[],hit=null,bestArea=Infinity;
+  for(let i=0;i<ts.length;i++){
+    let t=ts[i];
+    if(Array.isArray(t.bbox)&&t.bbox.length===4){
+      let x1=t.bbox[0],y1=t.bbox[1],x2=t.bbox[2],y2=t.bbox[3];
+      if(u>=x1&&u<=x2&&v>=y1&&v<=y2){
+        let area=Math.max(1,(x2-x1)*(y2-y1));
+        if(area<bestArea){bestArea=area;hit=t;}
+      }
+    }else if(t.u!==undefined&&t.v!==undefined&&Math.abs(u-t.u)<=12&&Math.abs(v-t.v)<=12){
+      let area=576;
+      if(area<bestArea){bestArea=area;hit=t;}
+    }
+  }
+  if(hit){selectedTargetId=hit.id;selectedReject=null;}
+  else{
+    selectedTargetId=null;selectedReject=null;
+    if(viewMode==='filter'||ovPref.reject){
+      let drej=snap.det_rejects||[];
+      for(let i=0;i<drej.length;i++){
+        let q=drej[i];
+        if(q&&Array.isArray(q.bbox)&&q.bbox.length===4&&u>=q.bbox[0]&&u<=q.bbox[2]&&v>=q.bbox[1]&&v<=q.bbox[3]){
+          selectedReject=Object.assign({kind:'det'},q);break;
+        }
+      }
+      if(!selectedReject&&viewMode!=='annotated'){
+        let lrej=snap.limit_rejects||[];
+        for(let i=0;i<lrej.length;i++){
+          let q=lrej[i];
+          if(q&&Math.abs(u-q.u)<=12&&Math.abs(v-q.v)<=12){
+            selectedReject=Object.assign({kind:'limit'},q);break;
+          }
+        }
+      }
+    }
+  }
+  fmtInspect();
+  if(flowState)renderTable(flowState);
+  redrawAll();
+}
+function bindViewSeg(el){
+  el.addEventListener('click',function(ev){
+    let btn=ev.target.closest('button[data-view]');
+    if(!btn)return;
+    setViewMode(btn.getAttribute('data-view'));
+  });
+}
+bindViewSeg($('flowViewSeg'));
+bindViewSeg($('modalViewSeg'));
+$('ovRoi').addEventListener('change',function(){ovPref.roi=this.checked;redrawAll();});
+$('ovBox').addEventListener('change',function(){ovPref.box=this.checked;redrawAll();});
+$('ovCoord').addEventListener('change',function(){ovPref.coord=this.checked;redrawAll();});
+$('ovReject').addEventListener('change',function(){ovPref.reject=this.checked;redrawAll();});
+$('snapStrip').addEventListener('click',function(ev){
+  let chip=ev.target.closest('button[data-snap-id]');
+  if(!chip||!flowState)return;
+  let id=Number(chip.getAttribute('data-snap-id'));
+  if(!id)return;
+  activeSnapId=id;
+  followLatest=(id===(flowState.latest_scan_id||0));
+  selectedTargetId=null;selectedReject=null;
+  syncControls();
+  let snap=activeSnap();
+  updateImgEl($('flowImg'),snap,viewMode,false);
+  if(modalOpen)updateImgEl($('flowModalImg'),snap,viewMode,true);
+  renderSnapStrip(flowState);renderMeta(flowState);renderTable(flowState);fmtInspect();redrawAll();
+});
+$('targets').addEventListener('click',function(ev){
+  let tr=ev.target.closest('tr[data-tid]');
+  if(!tr)return;
+  let raw=tr.getAttribute('data-tid');
+  let num=Number(raw);
+  selectedTargetId=isNaN(num)?raw:num;
+  selectedReject=null;
+  fmtInspect();
+  if(flowState)renderTable(flowState);
+  redrawAll();
+});
+$('flowOverlay').addEventListener('click',function(ev){hitTestCanvas(ev,$('flowImg'));});
+$('flowModalOverlay').addEventListener('click',function(ev){hitTestCanvas(ev,$('flowModalImg'));});
+$('flowOverlay').addEventListener('dblclick',openFlowModal);
+$('flowImg').addEventListener('load',function(){imgLoadErr=false;renderMeta(flowState);redrawAll();});
+$('flowImg').addEventListener('error',function(){imgLoadErr=true;renderMeta(flowState);redrawAll();});
+$('flowModalImg').addEventListener('load',redrawAll);
+$('imgModal').addEventListener('click',function(ev){if(ev.target===this)closeFlowModal();});
+document.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&modalOpen)closeFlowModal();});
+window.addEventListener('resize',redrawAll);
+
 async function step(a){
   let d;
-  if(a=='scan'){d=await post('/api/flow/scan');toast('扫描: '+((d.targets||[]).length)+' 件',d.ok)}
-  else if(a=='plan'){d=await post('/api/flow/plan');toast(d.ok?('选中 '+(d.chosen||{}).label):'无可抓目标',d.ok)}
-  else if(a=='exec'){d=await post('/api/flow/exec');toast(d.ok?'执行成功':('执行失败: '+(d.message||d.error||'')),d.ok)}
-  else if(a=='shake'){d=await post('/api/flow/shake');toast('抖料',d.ok)}
-  else if(a=='reset'){d=await post('/api/flow/reset');toast('已重置',d.ok)}
+  if(a==='scan'){d=await post('/api/flow/scan');toast('扫描: '+((d.targets||[]).length)+' 件',d.ok)}
+  else if(a==='plan'){d=await post('/api/flow/plan');toast(d.ok?('选中 '+(d.chosen||{}).label):'无可抓目标',d.ok)}
+  else if(a==='exec'){d=await post('/api/flow/exec');toast(d.ok?'执行成功':('执行失败: '+(d.message||d.error||'')),d.ok)}
+  else if(a==='shake'){d=await post('/api/flow/shake');toast('抖料',d.ok)}
+  else if(a==='reset'){
+    d=await post('/api/flow/reset');
+    activeSnapId=0;followLatest=true;selectedTargetId=null;selectedReject=null;
+    lastImgKey='';lastModalImgKey='';logClearedMarker=null;lastLogKey='';viewMode='annotated';
+    toast('已重置',d.ok);
+  }
   refresh();
 }
 async function refresh(){
   let d=await J('/api/flow/state');
+  flowState=d;
+  let latestId=d.latest_scan_id||0;
+  if(!latestId){activeSnapId=0;followLatest=true;}
+  else if(followLatest||!findSnap(d,activeSnapId)){activeSnapId=latestId;followLatest=true;}
   $('connbadge').innerText=d.connected?'下位机已连接':'下位机未连接 (执行时自动 Mock)';
   $('connbadge').className='badge '+(d.connected?'ok':'');
-  let ts=d.targets||[];
-  $('targets').innerHTML='<tr><th>#</th><th>名称</th><th>类别</th><th>置信</th><th>像素</th><th>mm</th></tr>'+
-    ts.map(t=>'<tr><td>'+esc(t.id)+'</td><td>'+esc(t.label)+'</td><td>'+esc(t.class)+'</td><td>'+(t.conf||0).toFixed(2)+'</td><td>'+esc(t.u)+','+esc(t.v)+'</td><td>'+esc(t.x_mm)+','+esc(t.y_mm)+'</td></tr>').join('')||'<tr><td colspan=6 class="muted">(无, 先扫描)</td></tr>';
-  $('slots').innerHTML=Object.entries(d.slots||{}).map(([k,v])=>k+' 号盒: '+esc(v.label)+' ×'+v.count).join('<br>')||'(空)';
-  $('warn').innerHTML=(d.warnings||[]).map(w=>esc(w)).join('<br>');
+  syncControls();
+  let snap=activeSnap();
+  updateImgEl($('flowImg'),snap,viewMode,false);
+  if(modalOpen)updateImgEl($('flowModalImg'),snap,viewMode,true);
+  renderMeta(d);
+  renderSnapStrip(d);
+  renderTable(d);
+  renderSlots(d);
+  $('warn').innerHTML=(d.warnings||[]).map(function(w){return esc(w);}).join('<br>');
   let last=d.last_result?JSON.stringify(d.last_result,null,1):'(无)';
-  $('chosen').innerText='上次结果: '+last+'\\n\\n'+((d.scan_stat)?('扫描统计: '+JSON.stringify(d.scan_stat)):'');
-  $('log').innerHTML=(d.events||[]).map(e=>'<div class="ev">['+e.t.toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
+  let stat=(snap&&snap.scan_stat)?snap.scan_stat:d.scan_stat;
+  $('chosen').innerText='上次结果: '+last+'\\n\\n'+(stat?('扫描统计: '+JSON.stringify(stat)):'');
+  lastEvents=d.events||[];
+  renderFlowLog(lastEvents);
+  fmtInspect();
+  redrawAll();
 }
 poll(refresh,900);
 """
-
 
 # ------------------------------------------------------------------ 完整调试
 _RUN_SCREEN_TITLE = "分拣大屏（与装置屏一致）"
