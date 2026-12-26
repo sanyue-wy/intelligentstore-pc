@@ -109,7 +109,7 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 - 现场标定是否仍处于「未闭环」：成像未锁、参考点未盖章、限位未填、`proj_h_mm` 未定。
 - 配置中的受控远程编译机是否在线；换网络后核对 `tools/convert_config.json`。当前 `wsl_distro=Ubuntu-24.04`，不能照搬历史 Ubuntu-22.04 指引。
 - 物理大屏 `x5_bigscreen.service`、`x5_remote.service` 是否按预期在运行。
-- 「一键重启约 10 秒回到待机」「`PREFETCH_STAGE` 每件省 0.3~0.5s」来自代码注释，未实测。
+- 「一键重启约 10 秒回到待机」来自代码注释，未实测。
 
 ## 8. 快速使用
 

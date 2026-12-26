@@ -34,7 +34,6 @@ set -uo pipefail
 CONTAINER=${CONTAINER:-intelligentstoring}
 IMAGE=${IMAGE:-ubuntu:22.04}
 HOST_DIR=${HOST_DIR:-"$(cd "$(dirname "$0")/.." && pwd)"}   # 默认 = 本脚本所在工程目录
-UI_SIZE=${UI_SIZE:-1280x820}
 LOG_DIR=${LOG_DIR:-/var/log/intelligentstoring}
 
 # pip 走清华镜像（apt 走容器自带的 ports.ubuntu.com，实测可达）

@@ -285,7 +285,6 @@ UI 不订阅任何 topic；视觉与通讯由直接函数调用使用，不经�
 | `START_DELAY_S` | `1.0` | `auto` 源等待秒数 |
 | `COMMIT_CONF` | `0.45` | 低于此置信度先重扫 |
 | `MAX_UNCERTAIN_RETRY` | `2` | 不确定时最多重扫次数 |
-| `PREFETCH_STAGE` | `0` | 提前扫描阶段（`4/5`），`0` 关闭 |
 | `MAX_FAILS_PER_SPOT` | `3` | 同一位置失败几次后跳过 |
 | `MAX_CONSEC_FAILS` | `8` | 连续失败几次结束本轮 |
 | `MAX_ROUND_FAILS` | `20` | 累计失败几次结束本轮 |
