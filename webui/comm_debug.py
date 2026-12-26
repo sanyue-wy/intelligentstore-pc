@@ -22,9 +22,16 @@ def _finite(v):
 
 
 class CommDebug:
+    MIN_LOGS = 50
+    MAX_LOGS = 5000
+    DEFAULT_LOGS = 400
+    DISPLAY_LOGS = 400
+
     def __init__(self, client=None, calibrator=None):
         self._lock = threading.Lock()
         self.logs = []
+        self.max_logs = self.DEFAULT_LOGS
+        self._log_seq = 0
         self.client = client
         # A2: 有了标定器就能在发 MOVE 之前用 vision.limits 的同一个检查函数判越界
         self.calibrator = calibrator
@@ -40,8 +47,43 @@ class CommDebug:
     def _log(self, kind, text):
         with self._lock:
             self.logs.append({"t": time.time(), "kind": kind, "text": str(text)})
-            if len(self.logs) > 400:
-                self.logs = self.logs[-400:]
+            self._log_seq += 1
+            if len(self.logs) > self.max_logs:
+                self.logs = self.logs[-self.max_logs:]
+
+    def set_log_limit(self, body):
+        v = (body or {}).get("max_logs")
+        if isinstance(v, bool) or not isinstance(v, int):
+            return {"ok": False, "error": "保存数量必须为整数"}
+        if v < self.MIN_LOGS or v > self.MAX_LOGS:
+            return {"ok": False, "error": "保存数量需在 50–5000 之间"}
+        with self._lock:
+            self.max_logs = v
+            if len(self.logs) > v:
+                self.logs = self.logs[-v:]
+            count = len(self.logs)
+        return {"ok": True, "max_logs": v, "count": count}
+
+    def clear_logs(self):
+        with self._lock:
+            self.logs = []
+            self._log_seq += 1
+        return {"ok": True, "count": 0}
+
+    def export_logs(self) -> str:
+        with self._lock:
+            items = list(self.logs)
+        if not items:
+            return ""
+        lines = []
+        for item in items:
+            t = item.get("t", 0.0)
+            ts = time.strftime("%H:%M:%S", time.localtime(t))
+            ms = int((t % 1) * 1000)
+            kind = item.get("kind")
+            prefix = "TX " if kind == "tx" else ("RX " if kind == "rx" else "· ")
+            lines.append("%s.%03d %s%s" % (ts, ms, prefix, item.get("text", "")))
+        return "\n".join(lines) + "\n"
 
     def _hook(self):
         c = self.client
@@ -106,10 +148,19 @@ class CommDebug:
         return {"ok": True, "state": self.snapshot()}
 
     # ---------------------------------------------------------------- 状态
+    def _log_snapshot(self):
+        with self._lock:
+            return {
+                "logs": list(self.logs[-self.DISPLAY_LOGS:]),
+                "log_count": len(self.logs),
+                "max_logs": self.max_logs,
+                "log_seq": self._log_seq,
+            }
+
     def snapshot(self):
         c = self.client
         if not c:
-            return {"available": False, "logs": self._tail()}
+            return {"available": False, **self._log_snapshot()}
         st = None
         for attr in ("latest_status",):
             try:
@@ -142,12 +193,14 @@ class CommDebug:
                 "alarm": bool(getattr(st, "is_alarm", False)),
                 "pick_ready": bool(getattr(st, "is_pick_ready", False)),
             }
-        d["logs"] = self._tail()
+        d.update(self._log_snapshot())
         return d
 
-    def _tail(self, n=400):
+    def _tail(self, n=None):
+        if n is None:
+            n = self.DISPLAY_LOGS
         with self._lock:
-            return list(self.logs[-n:])
+            return list(self.logs[-n:]) if n > 0 else []
 
     # ---------------------------------------------------------------- 限位 (A2)
     def _limit_verdict(self, x, y):

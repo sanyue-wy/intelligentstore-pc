@@ -79,8 +79,21 @@ _COMM_BODY = """
     <div class="row muted">状态帧包含 state / busy / estop / alarm / res_flags / pick_ready / 当前坐标 / 储物盘槽位。</div>
   </div>
 </div>
-<div class="card" style="margin-top:12px"><h3>收发日志 <span class="sub" id="logsub"></span></h3>
-  <div class="log" id="log"></div></div>
+<div class="card" style="margin-top:12px">
+  <div class="card-hdr">
+    <h3>收发日志 <span class="sub" id="logsub">0 条</span></h3>
+    <div class="log-tools">
+      <label class="muted" style="font-size:12px" for="logLimit">保存上限</label>
+      <select id="logLimit" onchange="setLogLimit()" style="padding:3px 6px;font-size:12px">
+        <option>100</option><option>200</option><option selected>400</option>
+        <option>1000</option><option>2000</option><option>5000</option>
+      </select>
+      <button class="btn sm ghost" type="button" onclick="copyLogs()">复制日志</button>
+      <button class="btn sm ghost" type="button" onclick="clearLogs()">一键清理</button>
+    </div>
+  </div>
+  <div class="log" id="log"></div>
+</div>
 """
 
 _COMM_JS = """
@@ -101,13 +114,91 @@ async function refresh(){
     ['res_flags','0x'+(st.res_flags||0).toString(16)],['res_stage',st.res_stage],
     ['储物槽',st.storage_slot],['链路年龄',(d.age_s===null||d.age_s===undefined)?'-':(d.age_s+' s')]];
   $('status').innerHTML=R.map(r=>'<tr><th>'+r[0]+'</th><td>'+esc(r[1])+'</td></tr>').join('');
-  renderLog(d.logs||[]);
+  let logs=d.logs||[];
+  let count=(d.log_count!==undefined&&d.log_count!==null)?d.log_count:logs.length;
+  let maxLogs=(d.max_logs!==undefined&&d.max_logs!==null)?d.max_logs:400;
+  let sub='已保存 '+count+' / 上限 '+maxLogs+' 条';
+  if(count>logs.length)sub+='（显示最近 '+logs.length+' 条）';
+  $('logsub').innerText=sub;
+  let sel=$('logLimit');
+  if(sel&&d.max_logs!==undefined&&d.max_logs!==null&&document.activeElement!==sel){
+    let val=String(d.max_logs);
+    if(![...sel.options].some(o=>o.value===val)){
+      let opt=document.createElement('option');
+      opt.value=val;opt.textContent=val;
+      sel.appendChild(opt);
+    }
+    sel.value=val;
+  }
+  renderLog(logs,d.log_seq);
 }
-function renderLog(logs){
-  let h=logs.map(l=>'<div class="'+l.kind+'">'+(l.kind=='tx'?'TX ':l.kind=='rx'?'RX ':'· ')+esc(l.text)+'</div>').join('');
+let lastLogSeq=null,lastLogLen=-1;
+function hasLogSelection(){
+  let sel=window.getSelection&&window.getSelection();
+  if(!sel||sel.isCollapsed||!sel.toString())return false;
+  let box=$('log');
+  if(!box)return false;
+  let a=sel.anchorNode,f=sel.focusNode;
+  return (a&&box.contains(a))||(f&&box.contains(f));
+}
+function fmtLogTime(t){
+  if(t===undefined||t===null||!isFinite(t))return '';
+  let dt=new Date(Number(t)*1000);
+  let p=n=>String(n).padStart(2,'0');
+  return p(dt.getHours())+':'+p(dt.getMinutes())+':'+p(dt.getSeconds())+' ';
+}
+function renderLog(logs,seq){
+  if(seq===lastLogSeq&&logs.length===lastLogLen)return;
+  if(hasLogSelection())return;
   let el=$('log'); let atBottom=(el.scrollHeight-el.scrollTop-el.clientHeight)<40;
-  el.innerHTML=h; $('logsub').innerText=logs.length+' 条';
+  let h=logs.map(l=>'<div class="'+esc(l.kind)+'">'+fmtLogTime(l.t)+(l.kind=='tx'?'TX ':l.kind=='rx'?'RX ':'· ')+esc(l.text)+'</div>').join('');
+  el.innerHTML=h;
+  lastLogSeq=seq;lastLogLen=logs.length;
   if(atBottom)el.scrollTop=el.scrollHeight;
+}
+async function copyText(text,okMsg){
+  let ok=false;
+  if(navigator.clipboard&&window.isSecureContext){
+    try{await navigator.clipboard.writeText(text);ok=true;}catch(e){}
+  }
+  if(!ok){
+    try{
+      let ta=document.createElement('textarea');
+      ta.value=text;
+      ta.setAttribute('readonly','');
+      ta.style.position='fixed';
+      ta.style.left='-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      ok=document.execCommand('copy');
+      document.body.removeChild(ta);
+    }catch(e){ok=false;}
+  }
+  if(ok){toast(okMsg,true);}
+  else{toast('复制失败，请手动拖选',false);}
+}
+async function setLogLimit(){
+  let sel=$('logLimit');
+  let d=await post('/api/comm/logs/limit',{max_logs:Number(sel.value)});
+  if(d.ok){toast('保存上限已设为 '+d.max_logs+' 条',true);}
+  else{toast(d.error||'设置失败',false);}
+  sel.blur();
+  refresh();
+}
+async function clearLogs(){
+  let d=await post('/api/comm/logs/clear');
+  if(d.ok){$('log').innerHTML='';lastLogSeq=null;lastLogLen=-1;toast('日志已清空',true);}
+  else{toast(d.error||'清空失败',false);}
+  refresh();
+}
+async function copyLogs(){
+  let r;
+  try{r=await fetch('/api/comm/logs.txt');}catch(e){toast('复制失败，请手动拖选',false);return;}
+  if(!r.ok){toast('读取日志失败 (HTTP '+r.status+')',false);return;}
+  let text=await r.text();
+  if(!text.trim()){toast('当前无日志可复制',false);return;}
+  let n=text.replace(/\\n$/,'').split('\\n').length;
+  await copyText(text,'已复制 '+n+' 条日志');
 }
 async function conn(){let d=await post('/api/comm/connect',{port:$('port').value,baudrate:+$('baud').value});toast(d.ok?'连接成功':'连接失败: '+(d.error||''),d.ok);refresh()}
 async function mock(){let d=await post('/api/comm/mock');toast(d.ok?'已用 MockSTM32 模拟':'失败: '+(d.error||''),d.ok);refresh()}

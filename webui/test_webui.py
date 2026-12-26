@@ -158,6 +158,69 @@ class WebuiTest(unittest.TestCase):
         self.assertIsInstance(c.list_ports(), list)
         self.assertTrue(c.disconnect()["ok"])
 
+    def test_comm_log_limit_clear_export(self):
+        c = CommDebug(client=None)
+        self.assertEqual(c.max_logs, 400)
+        self.assertEqual(c.snapshot()["max_logs"], 400)
+
+        # 默认上限 400: 写 500 条后保留 400 条
+        for i in range(1, 501):
+            c._log("ev", f"init-{i}")
+        snap = c.snapshot()
+        self.assertEqual(snap["log_count"], 400)
+        self.assertEqual(len(snap["logs"]), 400)
+
+        # 调到 1000 后再写 1200 条: 已保存 1000 条, snapshot 只带最近 400 条, export_logs 输出全部 1000 行
+        r = c.set_log_limit({"max_logs": 1000})
+        self.assertEqual(r, {"ok": True, "max_logs": 1000, "count": 400})
+        c.clear_logs()
+        for i in range(1, 1201):
+            c._log("tx" if i % 2 else "rx", f"msg-{i}")
+        snap = c.snapshot()
+        self.assertEqual(snap["log_count"], 1000)
+        self.assertEqual(len(snap["logs"]), 400)
+        self.assertEqual(snap["max_logs"], 1000)
+        exported = c.export_logs()
+        self.assertTrue(exported.endswith("\n"))
+        lines = exported.splitlines()
+        self.assertEqual(len(lines), 1000)
+        self.assertRegex(lines[0], r"^\d{2}:\d{2}:\d{2}\.\d{3} (TX|RX|·) msg-201$")
+        self.assertTrue(lines[-1].endswith("msg-1200"))
+
+        # 调到 100: 立刻裁剪成最新 100 条, 首条为第 1101 条
+        r = c.set_log_limit({"max_logs": 100})
+        self.assertEqual(r, {"ok": True, "max_logs": 100, "count": 100})
+        snap = c.snapshot()
+        self.assertEqual(snap["log_count"], 100)
+        self.assertEqual(len(snap["logs"]), 100)
+        self.assertEqual(snap["logs"][0]["text"], "msg-1101")
+        self.assertEqual(snap["logs"][-1]["text"], "msg-1200")
+
+        # 非法值均拒绝, max_logs 不变
+        for bad in (
+            {"max_logs": 10},
+            {"max_logs": 99999},
+            {"max_logs": "600"},
+            {"max_logs": 600.5},
+            {"max_logs": True},
+            {},
+        ):
+            with self.subTest(body=bad):
+                res = c.set_log_limit(bad)
+                self.assertFalse(res["ok"])
+                self.assertEqual(c.max_logs, 100)
+
+        # 清空: 条数归 0, log_seq +1, export_logs 为空串; 再写 1 条继续递增
+        seq_before = c.snapshot()["log_seq"]
+        self.assertEqual(c.clear_logs(), {"ok": True, "count": 0})
+        snap = c.snapshot()
+        self.assertEqual(snap["log_count"], 0)
+        self.assertEqual(snap["logs"], [])
+        self.assertEqual(snap["log_seq"], seq_before + 1)
+        self.assertEqual(c.export_logs(), "")
+        c._log("ev", "after-clear")
+        self.assertEqual(c.snapshot()["log_seq"], seq_before + 2)
+
     def test_flow_scan_plan(self):
         svc = FakeSvc()
         c = CommDebug()

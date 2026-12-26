@@ -1837,6 +1837,9 @@ def cmd_web(args):
                 self._json(_webui_comm.snapshot())
             elif _webui_comm is not None and u.path == "/api/comm/ports":
                 self._json({"ports": _webui_comm.list_ports()})
+            elif _webui_comm is not None and u.path == "/api/comm/logs.txt":
+                self._send(_webui_comm.export_logs().encode("utf-8"), "text/plain; charset=utf-8",
+                           headers={"Cache-Control": "no-store"})
             elif _webui_flow is not None and u.path == "/api/flow/state":
                 self._json(_webui_flow.snapshot())
             elif _webui_flow is not None and u.path == "/api/flow/scan_image.jpg":
@@ -2019,6 +2022,10 @@ def cmd_web(args):
                 self._json(_webui_comm.disconnect())
             elif _webui_comm is not None and u == "/api/comm/send":
                 self._json(_webui_comm.send(self._body()))
+            elif _webui_comm is not None and u == "/api/comm/logs/limit":
+                self._json(_webui_comm.set_log_limit(self._body()))
+            elif _webui_comm is not None and u == "/api/comm/logs/clear":
+                self._json(_webui_comm.clear_logs())
             elif _webui_flow is not None and u == "/api/flow/scan":
                 self._json(_webui_flow.scan())
             elif _webui_flow is not None and u == "/api/flow/plan":

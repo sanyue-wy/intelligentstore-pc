@@ -44,10 +44,13 @@
 | `connect` | `connect(body: dict)` | `{"ok","state"}` | `port` 为空走 `connect_auto`；`baudrate` 默认 `115200` |
 | `connect_mock` | `connect_mock()` | `{"ok","state"}` | 启动 `MockSTM32` |
 | `disconnect` | `disconnect()` | `{"ok","state"}` | — |
-| `snapshot` | `snapshot()` | 见 2.5 | 无客户端返回 `{"available": False, "logs": [...]}` |
+| `snapshot` | `snapshot()` | 见 2.5 | 无客户端返回 `{"available": False, "logs": [...], "log_count", "max_logs", "log_seq"}`；`logs` 最多 `DISPLAY_LOGS=400` 条 |
+| `set_log_limit` | `set_log_limit(body: dict)` | `{"ok","max_logs","count"}` 或 `{"ok": False,"error"}` | 仅接受 `int`（拒绝 `bool`/字符串/浮点）且 `50..5000`（不夹紧）；超限立即裁剪到最新 `max_logs` 条 |
+| `clear_logs` | `clear_logs()` | `{"ok": True,"count": 0}` | 清空内存日志并令 `_log_seq += 1`，不追加清空记录 |
+| `export_logs` | `export_logs() -> str` | 纯文本 | 全部已保存日志，每行 `HH:MM:SS.mmm TX\|RX\|· 文本`（板端本地时间）；空日志返回 `""` |
 | `send` | `send(body: dict)` | `{"ok","cmd"}` 或 `{"ok": False,"error"[,"limit"]}` | 见 2.5 命令表 |
 
-日志上限 400 条；`on_raw_tx_callbacks` / `on_raw_rx_callbacks` 写入 `tx` / `rx` 日志。`_finite()` 把 `inf/nan` 转 `None`，有限值保留 1 位小数。
+类常量：`MIN_LOGS=50`、`MAX_LOGS=5000`、`DEFAULT_LOGS=400`、`DISPLAY_LOGS=400`。日志保存上限只存内存，不落盘、不改配置文件，重启 `./is.sh web` 恢复 `400`；轮询仅带最近 `400` 条供页面展示，完整日志由 `export_logs()` 返回。`on_raw_tx_callbacks` / `on_raw_rx_callbacks` 写入 `tx` / `rx` 日志。`_finite()` 把 `inf/nan` 转 `None`，有限值保留 1 位小数。
 
 ### 1.4 `webui.flow_debug.FlowDebug`
 
@@ -173,8 +176,9 @@ GET：
 
 | 路径 | 响应 |
 |---|---|
-| `/api/comm/state` | `available, connected, mock, link, alive, age_s, status{state,state_desc,gripper,error,res_flags,res_stage,progress,storage_slot,x_mm,y_mm,busy,estop,alarm,pick_ready}, logs[{t,kind,text}]` |
+| `/api/comm/state` | `available, connected, mock, link, alive, age_s, status{state,state_desc,gripper,error,res_flags,res_stage,progress,storage_slot,x_mm,y_mm,busy,estop,alarm,pick_ready}, logs[{t,kind,text}], log_count, max_logs, log_seq`（`logs` 最多 400 条；`log_count` 为已保存总条数；四项同锁读取保证多标签页一致） |
 | `/api/comm/ports` | `{"ports": [{"port","desc"}]}` |
+| `/api/comm/logs.txt` | `text/plain; charset=utf-8`（附 `Cache-Control: no-store`）；全部已保存日志，按行 `HH:MM:SS.mmm TX\|RX\|· 文本`（板端本地时间），空日志返回空串 |
 
 POST：
 
@@ -184,6 +188,8 @@ POST：
 | `/api/comm/mock` | `{}` | `ok, state` |
 | `/api/comm/disconnect` | `{}` | `ok, state` |
 | `/api/comm/send` | `{"cmd","tid","x","y","ccw","slot","timeout_ms"}` | `ok, cmd`；失败 `ok:false, error`（本地门禁拒绝时含具体原因），MOVE 越界另带 `limit` |
+| `/api/comm/logs/limit` | `{"max_logs": int}`（50..5000，仅内存，重启 `./is.sh web` 恢复 400） | `ok, max_logs, count`；非整数（含布尔/字符串/小数）或越界返回 `ok:false, error`（不夹紧） |
+| `/api/comm/logs/clear` | `{}` | `{"ok": true, "count": 0}`；清空日志并递增 `log_seq`，不追加清空记录 |
 
 `cmd` 允许值：`clear, estop, cancel, permit, grip_open, grip_close, z_up, z_down, tray_shake, tray_home, storage_step, storage_slot, poll, move`。`storage_step` 用 `ccw`（默认 `true`）；`storage_slot` 用 `slot`；`move` 用 `tid, x, y, timeout_ms`（默认 10000），发送前用 `vision.limits` 同一检查函数拦截越界。本地门禁拒绝时 `error` 返回具体原因；真正发出后未收到 ACK 时返回 `无响应`。
 

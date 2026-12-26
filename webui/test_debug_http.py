@@ -29,6 +29,10 @@ class DebugHTTPTest(unittest.TestCase):
         self.flow.restart_full.return_value = {"ok": True}
         self.flow.snapshot.return_value = {}
         self.flow.running.return_value = False
+        self.comm = Mock()
+        self.comm.set_log_limit.return_value = {"ok": True, "max_logs": 1000, "count": 0}
+        self.comm.clear_logs.return_value = {"ok": True, "count": 0}
+        self.comm.export_logs.return_value = "12:00:00.123 TX aa bb\n"
         with ExitStack() as fakes:
             fakes.enter_context(patch.object(self.tool, "build_service", return_value=self.svc))
             fakes.enter_context(patch.object(self.tool, "ThreadingHTTPServer", self.server))
@@ -38,7 +42,7 @@ class DebugHTTPTest(unittest.TestCase):
             fakes.enter_context(patch.dict(sys.modules, {
                 "UI.run_report": SimpleNamespace(RUNS_DIR="unused", list_runs=Mock()),
                 "communication": SimpleNamespace(create_comm_client=Mock()),
-                "webui.comm_debug": SimpleNamespace(CommDebug=Mock()),
+                "webui.comm_debug": SimpleNamespace(CommDebug=Mock(return_value=self.comm)),
                 "webui.flow_debug": SimpleNamespace(FlowDebug=Mock(return_value=self.flow)),
                 "webui.pages": SimpleNamespace(page=lambda path: '<html><a href="/settings">设置</a></html>' if path == "/settings" else None),
                 "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
@@ -324,6 +328,68 @@ class DebugHTTPTest(unittest.TestCase):
         html = body.decode("utf-8")
         for marker in ("flowImg", "flowOverlay", "snapStrip", "imgModal", "snapMetaBadge",
                        'id="targets"', 'id="slots"', 'id="log"'):
+            self.assertIn(marker, html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+
+    def test_comm_log_routes(self):
+        # POST /api/comm/logs/limit 把 body 原样转给 set_log_limit
+        payload = json.dumps({"max_logs": 1000}).encode("utf-8")
+        code, _, data = self.request("POST", "/api/comm/logs/limit", body=payload,
+                                     headers=(("Content-Length", len(payload)),))
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data), {"ok": True, "max_logs": 1000, "count": 0})
+        self.comm.set_log_limit.assert_called_once_with({"max_logs": 1000})
+
+        # POST /api/comm/logs/clear
+        code, _, data = self.request("POST", "/api/comm/logs/clear")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data), {"ok": True, "count": 0})
+        self.comm.clear_logs.assert_called_once_with()
+
+        # GET /api/comm/logs.txt 返回 text/plain 与 Cache-Control: no-store
+        code, head, data = self.request("GET", "/api/comm/logs.txt")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Content-Type: text/plain; charset=utf-8", head)
+        self.assertIn(b"Cache-Control: no-store", head)
+        self.assertEqual(data.decode("utf-8"), "12:00:00.123 TX aa bb\n")
+
+    def test_comm_page_html_log_controls(self):
+        import importlib.util
+        pages_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages.py")
+        spec = importlib.util.spec_from_file_location("_real_webui_pages_comm", pages_path)
+        real_pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real_pages)
+        server = Mock()
+        with ExitStack() as fakes:
+            fakes.enter_context(patch.object(self.tool, "build_service", return_value=self.svc))
+            fakes.enter_context(patch.object(self.tool, "ThreadingHTTPServer", server))
+            fakes.enter_context(patch.object(self.tool, "_competition_running", return_value=False))
+            fakes.enter_context(patch.dict(os.environ, {"IS_WEB_HOST": ""}))
+            fakes.enter_context(patch.object(sys, "argv", ["vision_tool.py", "web"]))
+            fakes.enter_context(patch.dict(sys.modules, {
+                "UI.run_report": SimpleNamespace(RUNS_DIR="unused", list_runs=Mock()),
+                "communication": SimpleNamespace(create_comm_client=Mock()),
+                "webui.comm_debug": SimpleNamespace(CommDebug=Mock(return_value=self.comm)),
+                "webui.flow_debug": SimpleNamespace(FlowDebug=Mock(return_value=self.flow)),
+                "webui.pages": real_pages,
+                "webui.settings": SimpleNamespace(ModelSwitch=Mock()),
+                "webui": SimpleNamespace(pages=real_pages),
+            }))
+            with self.assertLogs(self.tool.log, "INFO"):
+                self.tool.main()
+        handler = server.call_args.args[1]
+        raw = io.BytesIO(b"GET /comm HTTP/1.0\r\n\r\n")
+        reply = io.BytesIO()
+        with patch.object(handler, "setup", lambda h: vars(h).update(rfile=raw, wfile=reply)), \
+             patch.object(handler, "finish", lambda h: None):
+            handler(None, ("127.0.0.1", 1), None)
+        head, _, body = reply.getvalue().partition(b"\r\n\r\n")
+        self.assertEqual(int(head.split()[1]), 200)
+        html = body.decode("utf-8")
+        for marker in ('id="logLimit"', "copyLogs", "clearLogs", "/api/comm/logs.txt",
+                       'id="log"', 'id="logsub"', 'id="port"', 'id="baud"',
+                       'id="link"', 'id="status"', 'id="slot"', 'id="mx"', 'id="my"'):
             self.assertIn(marker, html)
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
