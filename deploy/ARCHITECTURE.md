@@ -90,7 +90,7 @@ provision_intelligentstoring.sh
 
 ## 8. 已知限制与遗留
 
-- `x5_remote.service` 空载时持续占用约 6.5% 单核（`x5_remote_server.py` 每秒重绘大屏），属另一套交付物，未修。
+- `x5_remote.service` 的 `/ui` 镜像已移除，空载占用待板上复测。
 - 仓库不包含 `x5_bigscreen.service`、`x5_remote.service`、`logrotate.timer` 的安装脚本。
 - 旧容器回退需手动 `docker rename`；`--recreate` 只保留旧容器，不自动删除。
 - `Documentation=` 指向的宿主文档路径需人工放置。

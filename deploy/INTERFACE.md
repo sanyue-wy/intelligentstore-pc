@@ -29,7 +29,7 @@ RDK X5 宿主上的容器、BPU 挂载、systemd、日志与运维脚本。对�
 | `intelligentstoring.service` | 系统 systemd | `Type=oneshot` + `RemainAfterExit=yes`；`ExecStartPre=is_boot_guard.sh`，`ExecStart=provision_intelligentstoring.sh`；失败 `Restart=on-failure`、`RestartSec=60`、`TimeoutStartSec=900` |
 | `intelligentstoring-competition.service` | 系统 systemd | 比赛模式开机自启（待机等启动键）；`./is.sh race on/off` 启停 |
 | `x5_bigscreen.service` | 系统既有 | 物理屏 `:0` 显示比赛大屏 |
-| `x5_remote.service` | 系统既有 | `:8756` 大屏推送 + `Xvfb :99` |
+| `x5_remote.service` | 系统既有 | `:8756` 大屏推送 |
 | `logrotate.timer` | 系统既有 | 每天轮转 `/var/log/intelligentstoring/*.log`；单文件超 5 MB 也轮转 |
 
 `intelligentstoring.service` 的 `Documentation=file:/usr/local/share/doc/intelligentstoring/QUICKSTART.md`（宿主安装路径；仓库内对应 `deploy/QUICKSTART.md`）。
@@ -112,6 +112,6 @@ RDK X5 宿主上的容器、BPU 挂载、systemd、日志与运维脚本。对�
 
 ## 7. 不一致
 
-- 仓库内已收录并最小修补 `deploy/x5_remote/x5_remote_server.py`（支持 `cmd="frame"` 整帧 PNG 写入 `/tmp/x5_screen_frame.png`，`/api/state` 增加 `frame`、`frame_ts` 字段，收到 `cmd="show"` 时 `frame` 置 `false` 保持兼容），但没有自动覆盖宿主 `/root/rkx5_remote/x5_remote_server.py` 或安装 `x5_bigscreen.service` / `x5_remote.service` / `logrotate.timer` 的脚本；需按 `deploy/QUICKSTART.md` 第 7 节人工备份覆盖与重启服务。
+- 仓库内已收录并最小修补 `deploy/x5_remote/x5_remote_server.py`（支持 `cmd="frame"` 整帧 PNG 写入 `/tmp/x5_screen_frame.png`，`/api/state` 增加 `frame`、`frame_ts` 字段，收到 `cmd="show"` 时 `frame` 置 `false` 保持兼容；已移除 `/ui` 镜像），但没有自动覆盖宿主 `/root/rkx5_remote/x5_remote_server.py` 或安装 `x5_bigscreen.service` / `x5_remote.service` / `logrotate.timer` 的脚本；需按 `deploy/QUICKSTART.md` 第 7 节人工备份覆盖与重启服务。
 - `provision_intelligentstoring.sh` 没有把 `deploy/QUICKSTART.md` 复制到 `/usr/local/share/doc/intelligentstoring/`；`Documentation=` 指向的宿主路径需人工放置。
 - 文档旧称「统一调试台四节」；设置页合入后为五节（视觉/流程/通讯/完整/设置）。

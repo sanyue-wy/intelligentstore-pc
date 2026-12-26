@@ -72,6 +72,19 @@ systemctl restart x5_bigscreen
 curl -s http://127.0.0.1:8756/api/state; echo
 ```
 
+板上验证清单（覆盖重启后执行）：
+
+```bash
+systemctl restart x5_remote && sleep 2
+systemctl is-active x5_remote                                # active
+curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:8756/healthz   # 200
+curl -s 127.0.0.1:8756/api/state; echo                       # 含 frame 字段
+curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:8756/ui        # 404
+top -b -n 3 -d 2 | grep x5_remote                            # 记录空载 CPU
+```
+
+然后跑一次 `./is.sh run`，确认物理屏显示 4×7 帧、`/screen` 网页同步。
+
 > 注：若桌面 `autostart_bigscreen.desktop` 也拉起了第二份 `--bigscreen :0` 进程（可通过 `pgrep -af 'x5_remote_server.py --bigscreen'` 查看），需重启桌面会话或结束旧 `--bigscreen :0` 进程后再由 `x5_bigscreen` 接管。
 
 回滚 `x5_remote_server.py`：

@@ -85,7 +85,7 @@ ALLOW_MOCK=1 USE_SYNTHETIC_CAM=1 START_SOURCES=auto ONESHOT=1 EXPECTED_TOTAL=3 \
 - 通讯 32 字节帧没有 CRC；重发换新 SEQ，下位机按 SEQ 去重失效，ACK 丢失时命令可能执行两次（比赛路径用绝对槽位 `GOTO_SLOT` 与任务闭环，影响有限）。ACK 用 `ack>s && ack-s<500` 模糊匹配。
 - `communication/` 文档中对已移除消息路由器的描述已过时；该模块冻结，暂不修改。
 - 上层用到的契约外属性：`client.latest_status`、`vision.detector.engine`、`detect_multi/detect_fast`，换后端时要一并实现。
-- `x5_remote.service` 空载时持续占用约 6.5% 单核（大屏每秒重绘），属另一套交付物，未修。
+- `x5_remote.service` 的 `/ui` 镜像已移除，空载占用待板上复测。
 
 ## 6. 需要真机确认
 
