@@ -738,29 +738,85 @@ class WebuiTest(unittest.TestCase):
             self.assertIsNone(fd.get_slot_image("1"))
             self.assertIsNone(fd.get_slot_image(True))
 
-    def test_run_page_http(self):
+    RUN_TOKEN = "t" * 40
+
+    @staticmethod
+    def _http(method, url, body=None, headers=None):
+        """返回 (status, headers, body)；4xx/5xx 不抛异常。"""
+        import urllib.error
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def _start_run_page(self):
         from UI.run_page import RunPage
         port = free_port()
-        rp = RunPage(StubApp(), port=port, host="127.0.0.1")
+        rp = RunPage(StubApp(), port=port, host="127.0.0.1", token=self.RUN_TOKEN)
         self.assertTrue(rp.start())
+        self.addCleanup(rp.stop)
         time.sleep(0.3)
-        try:
-            st, body = _get("http://127.0.0.1:%d/" % port)
-            self.assertEqual(st, 200)
-            self.assertIn(b"<html", body)
-            st, b = _get("http://127.0.0.1:%d/api/state" % port)
-            self.assertEqual(st, 200)
-            self.assertEqual(json.loads(b)["state"], "standby")
-            st, b = _get("http://127.0.0.1:%d/screen" % port)
-            self.assertEqual(st, 200)
-            self.assertIn(b"screen.png", b)
-            st, b = _post("http://127.0.0.1:%d/api/start" % port)
-            self.assertEqual(st, 200)
-            self.assertTrue(json.loads(b)["ok"])
-            st, b = _get("http://127.0.0.1:%d/static/app.css" % port)
-            self.assertEqual(st, 200)
-        finally:
-            rp.stop()
+        return "http://127.0.0.1:%d" % port
+
+    def _login_cookie(self, base_url):
+        st, hdr, b = self._http("POST", base_url + "/api/login", {"token": self.RUN_TOKEN})
+        self.assertEqual(st, 200, b)
+        set_cookie = hdr.get("Set-Cookie", "")
+        self.assertIn("run_page_session=", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Strict", set_cookie)
+        return set_cookie.split(";", 1)[0]
+
+    def test_run_page_http(self):
+        u = self._start_run_page()
+        cookie = {"Cookie": self._login_cookie(u)}
+        st, _, body = self._http("GET", u + "/", headers=cookie)
+        self.assertEqual(st, 200)
+        self.assertIn(b"<html", body)
+        self.assertNotIn(b'id="login"', body)
+        st, _, b = self._http("GET", u + "/api/state", headers=cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(b)["state"], "standby")
+        st, _, b = self._http("GET", u + "/screen", headers=cookie)
+        self.assertEqual(st, 200)
+        self.assertIn(b"screen.png", b)
+        st, _, b = self._http("POST", u + "/api/start", {}, headers=cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(b)["ok"])
+        st, _, b = self._http("GET", u + "/static/app.css", headers=cookie)
+        self.assertEqual(st, 200)
+
+    def test_run_page_requires_login(self):
+        u = self._start_run_page()
+        st, _, body = self._http("GET", u + "/")
+        self.assertEqual(st, 200)
+        self.assertIn(b'id="login"', body)
+        for path in ("/api/state", "/screen", "/screen.png", "/static/app.css"):
+            st, _, _ = self._http("GET", u + path)
+            self.assertEqual(st, 401, path)
+        st, _, _ = self._http("POST", u + "/api/start", {})
+        self.assertEqual(st, 401)
+        st, _, _ = self._http("GET", u + "/api/state",
+                              headers={"Cookie": "run_page_session=9999999999.deadbeef"})
+        self.assertEqual(st, 401)
+
+    def test_run_page_rejects_wrong_token_and_cross_origin(self):
+        u = self._start_run_page()
+        st, hdr, _ = self._http("POST", u + "/api/login", {"token": "x" * 40})
+        self.assertEqual(st, 401)
+        self.assertFalse(hdr.get("Set-Cookie"))
+        st, _, _ = self._http("POST", u + "/api/login", {"token": self.RUN_TOKEN},
+                              headers={"Origin": "http://evil.example"})
+        self.assertEqual(st, 403)
+        cookie = self._login_cookie(u)
+        st, _, _ = self._http("POST", u + "/api/start", {},
+                              headers={"Cookie": cookie, "Origin": "http://evil.example"})
+        self.assertEqual(st, 403)
 
 
     def test_flow_pushes_frame_when_supported(self):
