@@ -119,7 +119,6 @@ class CoordinateCalibrator(VisionCalibrator):
         self.tray_status: dict = {"enabled": False}
         self.tray_pose: Optional[dict] = None               # 相机位姿 (透视/高度视差), 见 tray.estimate_pose
         self.focal_trusted: Optional[float] = None          # 棋盘格完整标定得到的焦距 (一键校正的焦距是经验值, 不算)
-        self._tray_frame_n = 0
 
         self.compute_matrix()
         if not self.load_config():

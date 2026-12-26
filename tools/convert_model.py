@@ -39,7 +39,6 @@ CLASSES_JSON = os.path.join(VISION, "classes.json")
 DATA_YAML = os.path.join(ROOT, "tools", "data.yaml")
 CONVERT_CFG = os.path.join(ROOT, "tools", "convert_config.json")
 DATASET = os.path.join(ROOT, "dataset")
-HARD_CASES_DIR = os.path.join(DATASET, "hard_cases")
 REGRESSION_DIR = os.path.join(DATASET, "regression")
 SSH_DIR = os.path.join(ROOT, "tools", ".convert_ssh")
 SSH_KEY = os.path.join(SSH_DIR, "id_ed25519")
@@ -415,20 +414,6 @@ def _fmt_per_class(per_class):
     if not per_class:
         return "(无)"
     return ", ".join(f"{'未分类' if k == '?' else k}={v}" for k, v in sorted(per_class.items()))
-
-
-def apply_classes(names, no_sync=False):
-    """同步 vision/classes.json / tools/data.yaml (原文件先备份成 .bak)。"""
-    if no_sync:
-        print("  classes.json 同步: 跳过 (--no-sync-classes)")
-        return
-    added, unused = sync_classes(names)
-    print("  classes.json 同步完成 (原文件备份为 classes.json.bak)")
-    if added:
-        warn(f"新类别 {added} 已用默认元数据补齐: 请在 classes.json 填 "
-             f"shape_cn(英文形状键)/shape_display_cn(中文名)/height_mm (color 保持 null)")
-    if unused:
-        print(f"  模型中已不存在的类别移到 _unused_classes: {unused}")
 
 
 # ============================================================================ 2. 导出
@@ -938,7 +923,7 @@ def cmd_setup_remote(a):
     if not has_hb:
         if a.install_remote:
             print("在笔记本 WSL 里安装 rdkx5-yolo-mapper ...")
-            r = remote_run(cfg, "python3 -m pip install --user -U rdkx5-yolo-mapper")
+            remote_run(cfg, "python3 -m pip install --user -U rdkx5-yolo-mapper")
             good, has_hb, _ = remote_probe(cfg)
         if not has_hb:
             die("编译机没有 hb_mapper。请在配置的 WSL 发行版中安装与该环境 Python 兼容的 rdkx5-yolo-mapper:\n"
@@ -950,7 +935,6 @@ def cmd_setup_remote(a):
 
 # ============================================================================ main
 def main():
-    global TOTAL_STEPS
     ap = argparse.ArgumentParser(description="YOLOv8 .pt -> RDK X5 .bin 一键转换")
     ap.add_argument("pt", nargs="?", default="", help="训练得到的 .pt; 板上不填 = vision/models/ 里最新的 .pt")
     ap.add_argument("--imgsz", type=int, nargs=2, metavar=("H", "W"), default=None,

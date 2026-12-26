@@ -1353,7 +1353,7 @@ def cmd_web(args):
         if "cam_height_mm" in body:
             cal.cam_height_mm = float(body["cam_height_mm"] or 0)
         try:
-            st = cal.configure_tray(upd)
+            cal.configure_tray(upd)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         fr = svc.get_latest_raw_frame()

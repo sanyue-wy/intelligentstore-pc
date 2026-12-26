@@ -156,7 +156,6 @@ class YoloWorkpieceDetector(WorkpieceDetector):
         # A4 QR 时间预算: detect.qr_budget_ms 按「整次 scan」计 (detect()/detect_multi() 入口重置)
         self.qr_budget_ms = float(det_cfg.get("qr_budget_ms", 500) or 0)
         self._qr_budget_left = self.qr_budget_ms
-        self._qr_used_ms = 0.0
         self._qr_exhausted = self.qr_budget_ms <= 0
         # A1 颜色来源: hsv(默认, HSV 投票为权威) | model(应急: 直接用类名颜色)
         _col_cfg = getattr(self.cfg, "color", {}) or {}
@@ -228,13 +227,6 @@ class YoloWorkpieceDetector(WorkpieceDetector):
             logger.warning("classes.json 缺少模型类别 %s 的元数据 (中文名/高度), 将按类别名显示", missing)
         if not self._engine_ready():
             logger.warning("YOLO 不可用 (%s), 退回 HSV 颜色检测", self._engine_error())
-
-    def model_color_of(self, class_name: str) -> Optional[str]:
-        """该类在 classes.json 里记录的"训练时颜色" (只读)。
-
-        只用于与 HSV 投票做冲突检测/界面提示, **不参与 category** —— 否则换颜色就得重训。
-        """
-        return (self.class_meta.get(class_name, {}) or {}).get("model_color")
 
     def set_roi(self, polygon):
         """设置托盘 ROI 多边形 (像素)。空列表 = 不限制。"""
@@ -789,7 +781,6 @@ class YoloWorkpieceDetector(WorkpieceDetector):
     def _reset_qr_budget(self) -> None:
         """每次 scan 重置 QR 时间预算 (detect.qr_budget_ms 按整次 scan 计, 不是每件)。"""
         self._qr_budget_left = self.qr_budget_ms
-        self._qr_used_ms = 0.0
         self._qr_exhausted = self.qr_budget_ms <= 0
 
     def _build_target(self, frame: np.ndarray, d: Detection, idx: int, refine: bool,

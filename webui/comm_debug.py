@@ -196,12 +196,6 @@ class CommDebug:
         d.update(self._log_snapshot())
         return d
 
-    def _tail(self, n=None):
-        if n is None:
-            n = self.DISPLAY_LOGS
-        with self._lock:
-            return list(self.logs[-n:]) if n > 0 else []
-
     # ---------------------------------------------------------------- 限位 (A2)
     def _limit_verdict(self, x, y):
         from communication.client import check_motion_xy

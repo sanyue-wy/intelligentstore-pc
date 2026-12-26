@@ -35,7 +35,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import signal
 import socket
@@ -1002,7 +1001,6 @@ class RemoteServer:
                 return
             path, headers, body_head = req
             route = path.split("?", 1)[0].rstrip("/") or "/"
-            qs = path.split("?", 1)[1] if "?" in path else ""
 
             if headers.get("upgrade", "").lower() == "websocket":
                 if not ws_upgrade(conn, headers):

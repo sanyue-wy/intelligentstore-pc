@@ -44,7 +44,6 @@ class FrameGrabber:
         self.reconnects = 0
         self.last_error = ""
         self._fps = 0.0
-        self._on_frame: List[Callable[[np.ndarray, int], None]] = []
         self.on_open: Optional[Callable[[VisionCamera], None]] = None   # 打开后回调 (下发曝光等)
 
     # ------------------------------------------------------------------ 生命周期
@@ -130,10 +129,6 @@ class FrameGrabber:
             out.append(r)
         return out
 
-    def add_listener(self, fn: Callable[[np.ndarray, int], None]):
-        """每来一帧在采集线程回调 fn(frame, seq)。回调须很快, 异常被吞。"""
-        self._on_frame.append(fn)
-
     # ------------------------------------------------------------------ 内部
     def _close_cam(self):
         cam, self.camera = self.camera, None
@@ -207,11 +202,6 @@ class FrameGrabber:
                 if now - t_win >= 1.0:
                     self._fps = n_win / (now - t_win)
                     t_win, n_win = now, 0
-                for fn in list(self._on_frame):
-                    try:
-                        fn(frame, seq)
-                    except Exception:
-                        logger.exception("帧回调异常")
                 continue
             fails += 1
             with self.observation_lock:

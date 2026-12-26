@@ -51,7 +51,6 @@
 |---|---|---|
 | `__init__` | `(*, detector_factory=None, continuous_detect: bool = True, config: Optional[VisionConfig] = None)` | 仅限关键字参数；构造 `CoordinateCalibrator` 和检测器 |
 | `set_camera_source` | `(use_synthetic: bool = True, device_id=0)` | `use_synthetic=True` 强制 `type=synthetic`；`device_id` 非 0 覆盖 UVC 设备号 |
-| `set_camera_config` | `(**overrides)` | 合并 `_cam_cfg`，运行中自动 `stop()`/`start()` |
 | `start` | `()` | 先跑门禁；建 `FrameGrabber`，等待首帧最多 5 秒；起 `VisionWorker`、记录线程 |
 | `stop` | `()` | 停线程，`join(timeout=2.0)`，停采集 |
 | `get_latest_frame_and_targets` | `() -> Tuple[Optional[np.ndarray], List[VisionTarget]]` | 无标注图时返回原图 |
@@ -63,7 +62,6 @@
 | `self_check` | `(log: bool = True) -> Dict[str, Any]` | 相机/模型/类别/标定/ROI/托盘/门禁报告 |
 | `gate_report` | `() -> GateReport` | 11 项门禁只读评估 |
 | `camera` | `@property` | 当前相机实例或 `None` |
-| `camera_connected` | `@property -> bool` | 最近一帧未超过 `stale_s` |
 | `record_dir` | `@property -> str` | 相对 `record.dir` 按工程根目录解析 |
 | `last_scan` | `Dict[str, Any]` | 上次 scan 的耗时、目标数、拒绝数等 |
 | `last_scan_rejects` | `List[Dict[str, Any]]` | 上次 scan 被限位拦下的目标证据 |
@@ -84,7 +82,6 @@
 | `FrameGrabber.latest` | `() -> (frame 引用, seq, ts)` | 返回内部引用，调用方只读 |
 | `FrameGrabber.wait_frame` | `(after_seq: int, timeout_s: float) -> Optional[(frame 副本, seq)]` | 等 `seq > after_seq` |
 | `FrameGrabber.fresh_frames` | `(n: int, timeout_s: float, skip: int = 0) -> List[np.ndarray]` | 先丢 `skip` 帧 |
-| `FrameGrabber.add_listener` | `(fn: Callable[[np.ndarray, int], None])` | 每帧在采集线程回调 |
 | `create_camera` | `(cfg: Dict[str, Any]) -> VisionCamera` | 按 `cfg["type"]` 取工厂；未知类型抛 `KeyError` |
 | `register_camera` | `(name: str, factory: CameraFactory)` | 工厂签名 `factory(cfg) -> VisionCamera` |
 | `list_cameras` | `() -> List[str]` | 内置 `hikrobot`、`replay`、`synthetic`、`uvc` |
@@ -361,7 +358,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `require_info` / `require_info_conf` / `color_source` / `wb_enabled` | `YoloWorkpieceDetector` | bool / float / str | 门禁、调试台、`_build_target` |
 | `VisionService.calibrator` | `VisionService` | `CoordinateCalibrator` | `gates.build_context()`、`VisionService.self_check()` |
 | `VisionService.cfg` / `warnings` / `last_scan` / `last_scan_rejects` | `VisionService` | `VisionConfig` / list / dict / list | `webui`、`tools/vision_tool.py`、复盘 |
-| `VisionService.camera` / `camera_connected` / `detect_now` / `self_check` / `gate_report` / `set_camera_config` | `VisionService` | 见 1.2 | `tools/vision_tool.py`、`webui` |
+| `VisionService.camera` / `detect_now` / `self_check` / `gate_report` | `VisionService` | 见 1.2 | `tools/vision_tool.py`、`webui` |
 | `CoordinateCalibrator.tray_cfg` / `tray_status` / `tray_pose` / `tray_tracker` / `focal_trusted` / `raw_config` | `CoordinateCalibrator` | 属性 | `gates.py`、`yolo_detector.py`、调试台 |
 
 替换后端时，`engine`、`detect_multi`、`detect_fast` 必须一并实现，否则 `scan()` 退化为单帧 `detect()`，预览也退化为 `detect()`。
@@ -377,7 +374,7 @@ HSV 降采样函数：`sanitize_vision_scale(raw, *, source="参数") -> float`�
 | `WorkpieceDetectorBase.update_color_range` | `(color_name, lower, upper)` | `WorkpieceDetector.update_color_range(..., lower2=None, upper2=None)` |
 | `VisionServiceBase.start` | 文档称“失败时不向外抛异常” | 比赛模式且门禁有 fail 时 `_enforce_gates()` 抛异常拒绝启动；调试模式只告警 |
 | `VisionServiceBase.capabilities` | 默认 `VisionCapabilities()` | `VisionService.capabilities` 返回 `extra={"camera_type","engine"}`，且恒为 `supports_hsv_tuning=True` |
-| `VisionServiceBase` 抽象方法集 | 未声明 `camera`、`camera_connected`、`detect_now`、`self_check`、`gate_report`、`set_camera_config` | 实现类提供这些公开成员，上层直接使用 |
+| `VisionServiceBase` 抽象方法集 | 未声明 `camera`、`detect_now`、`self_check`、`gate_report` | 实现类提供这些公开成员，上层直接使用 |
 | `VisionBackend.camera_factory` | 后端可提供相机工厂 | `VisionService` 实际用 `create_camera(cfg)`，不使用后端的 `camera_factory` |
 
 

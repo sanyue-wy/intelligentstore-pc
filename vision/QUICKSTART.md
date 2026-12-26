@@ -30,8 +30,8 @@ python3 - <<'PY'
 from vision import create_vision_service
 svc = create_vision_service()
 svc.start()
-print("connected:", svc.camera_connected, "fps:", round(svc.fps, 1))
 rep = svc.self_check()
+print("connected:", rep["camera"]["connected"], "fps:", round(svc.fps, 1))
 print("problems:", rep["problems"])
 svc.stop()
 PY
@@ -89,7 +89,7 @@ python3 -m unittest vision.test_vision vision.test_vision_gates
 
 - 全部 `OK`（当前基线 115 个测试）。
 - 合成相机 `scan()` 能返回目标，坐标是有限数值。
-- 真实相机：`camera_connected=True`，`fps > 0`，`self_check()["problems"]` 为空或不含相机项。
+- 真实相机：`self_check()["camera"]["connected"] == True`，`fps > 0`，`self_check()["problems"]` 为空或不含相机项。
 - `python3 -m vision.gates --check` 能打印 11 个分项；比赛模式下不允许带 fail 启动。
 - 点位验收：平均误差 ≤ 2 mm、最大 ≤ 4 mm；托盘叠加误差 ≤ 2 px。
 - 放已知高度货物，`抓取高` 填 `height_mm × 0.6`，夹爪对准货物顶面中心。

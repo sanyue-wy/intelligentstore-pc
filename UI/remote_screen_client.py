@@ -45,7 +45,6 @@ class ScreenClient:
         self._fail_streak = 0
         self._last_ok = 0.0
         self._busy = False
-        self.last_payload: dict = {}
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 
@@ -91,18 +90,6 @@ class ScreenClient:
             except queue.Full:
                 pass
 
-    def show_image_bytes(self, seq, name: str, total: int, data: bytes,
-                         stage: str = "分拣中") -> None:
-        payload = {
-            "cmd": "show", "seq": seq, "name": str(name), "total": int(total),
-            "stage": str(stage),
-            "image": base64.b64encode(data).decode() if data else "",
-        }
-        try:
-            self._q.put_nowait(payload)
-        except queue.Full:
-            pass
-
     def flush(self, timeout: float = 1.0) -> bool:
         """等到已排队的内容推送完成 (最多 timeout 秒)。返回最后一次推送是否成功。
         赛规: 显示完本件信息后才能分拣下一件, 比赛流程在 update_status 后调用。"""
@@ -146,7 +133,6 @@ class ScreenClient:
                 self._busy = False
 
     def _post(self, payload: dict) -> None:
-        self.last_payload = {k: v for k, v in payload.items() if k not in ("image", "frame")}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.endpoint, data=body,

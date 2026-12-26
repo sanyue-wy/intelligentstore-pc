@@ -20,7 +20,6 @@ import os
 import sys
 import glob
 import time
-import math
 import logging
 import errno
 import struct
@@ -110,23 +109,6 @@ def _clamp_control_value(meta: Dict[str, Any], value: float) -> int:
     if aligned < lo:
         aligned = lo
     return int(aligned)
-
-
-def available_capture_backends() -> List[int]:
-    """返回本机 OpenCV 实际编译进来的 VideoCapture 后端 (过滤掉不可用的)。"""
-    names = [
-        ("CAP_V4L2", getattr(cv2, "CAP_V4L2", None)),
-        ("CAP_DSHOW", getattr(cv2, "CAP_DSHOW", None)),
-        ("CAP_MSMF", getattr(cv2, "CAP_MSMF", None)),
-        ("CAP_AVFOUNDATION", getattr(cv2, "CAP_AVFOUNDATION", None)),
-        ("CAP_GSTREAMER", getattr(cv2, "CAP_GSTREAMER", None)),
-        ("CAP_ANY", getattr(cv2, "CAP_ANY", 0)),
-    ]
-    backends: List[int] = []
-    for _name, api in names:
-        if api is not None and api not in backends:
-            backends.append(api)
-    return backends
 
 
 def capture_backend_candidates() -> List[Tuple[int, str]]:
@@ -224,7 +206,6 @@ class PhysicalCamera(BaseCamera):
 
         # ---- 诊断信息 (供日志 / 调试界面 / 实测证据使用) ----
         self.backend_name: str = ""
-        self.backend_value: int = 0
         self.last_error: str = ""
         self.open_attempts: List[str] = []
         self._consecutive_read_failures: int = 0
@@ -370,7 +351,6 @@ class PhysicalCamera(BaseCamera):
             self.open_attempts = []
             self.last_error = ""
             self.backend_name = ""
-            self.backend_value = 0
             self._consecutive_read_failures = 0
 
             target = self._target()
@@ -413,7 +393,6 @@ class PhysicalCamera(BaseCamera):
 
                 self._cap = cap
                 self.backend_name = name
-                self.backend_value = api if api is not None else 0
                 self._open_ctrl_fd_locked()
                 self.probe_controls()
 
@@ -454,7 +433,6 @@ class PhysicalCamera(BaseCamera):
         with self._lock:
             self._release_locked()
             self.backend_name = ""
-            self.backend_value = 0
 
     def is_opened(self) -> bool:
         cap = self._cap
@@ -491,21 +469,6 @@ class PhysicalCamera(BaseCamera):
             self.open()
 
         return False, None
-
-    # -- 诊断 ----------------------------------------------------------------
-    @property
-    def fps_measured(self) -> float:
-        """实时测量读帧帧率 (阻塞约 1 秒), 用于自检与证据采集。"""
-        if not self.is_opened():
-            return 0.0
-        start = time.time()
-        count = 0
-        while time.time() - start < 1.0:
-            ok, _ = self.read()
-            if ok:
-                count += 1
-        dt = time.time() - start
-        return count / dt if dt > 0 else 0.0
 
     # -- 可选控制 (V4L2; 不同摄像头支持程度不同, 失败返回 False) ------------
     def set_exposure(self, exposure_us) -> bool:

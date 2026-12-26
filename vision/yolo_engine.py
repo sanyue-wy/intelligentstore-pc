@@ -73,7 +73,6 @@ def _env_thresh(env: str, given, default: float, lo: float, hi: float, owner=Non
         return default
     return v
 
-STRIDES = (8, 16, 32)
 REG_MAX = 16
 
 

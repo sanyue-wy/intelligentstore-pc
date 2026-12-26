@@ -46,10 +46,6 @@ def _import_mvs():
         return None
 
 
-def is_hikrobot_available() -> bool:
-    return _import_mvs() is not None
-
-
 class HikrobotCamera(VisionCamera):
     def __init__(self, serial: str = "", exposure_us: Optional[float] = None,
                  gain_db: Optional[float] = None, wb_kelvin: Optional[float] = None,

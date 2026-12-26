@@ -23,7 +23,6 @@ class SyntheticCamera(BaseCamera):
         self.width = width
         self.height = height
         self._opened = False
-        self._start_time = time.time()
 
         # 模拟台面工件列表: [x, y, vx, vy, color_name, bgr_color, size]
         self._blocks = [
@@ -35,7 +34,6 @@ class SyntheticCamera(BaseCamera):
 
     def open(self) -> bool:
         self._opened = True
-        self._start_time = time.time()
         return True
 
     def close(self):

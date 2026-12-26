@@ -114,8 +114,7 @@ class CompetitionUI(ScreenBase):
     SCREEN_W = 800
     SCREEN_H = 480
 
-    def __init__(self, endpoint: str = None, force_local: bool = False,
-                 fullscreen: bool = True):
+    def __init__(self, endpoint: str = None):
         self._seq = 0
         self._total = 0
         self._name = "--"
@@ -131,7 +130,6 @@ class CompetitionUI(ScreenBase):
         self.client = ScreenClient(
             endpoint or os.environ.get("X5_SCREEN_ENDPOINT",
                                        "http://127.0.0.1:8756/api/screen"))
-        # force_local/fullscreen 参数保留以兼容旧调用；本地 Tk 兜底已移除
 
     # ------------------------------------------------------------------
     # 对外接口（与原有调用方式完全兼容）
@@ -221,18 +219,6 @@ class CompetitionUI(ScreenBase):
         return render_screen(self._seq, self._name, self._total, self._image_path, self._stage,
                              self.SCREEN_W, self.SCREEN_H)
 
-    def set_image(self, path: str) -> None:
-        """单独设置货物图片（下一次 update_status 时生效）。"""
-        self._image_path = path
-
-    def set_image_bytes(self, data: bytes) -> None:
-        """直接给图片二进制（避免落盘）。"""
-        try:
-            self.client.show_image_bytes(self._seq, self._name, self._total,
-                                         data)
-        except Exception:
-            pass
-
     def reset(self, stage: str = "待机") -> None:
         self._image_path = ""
         self.update_status(0, "等待开始", 0, stage=stage)
@@ -256,7 +242,7 @@ class CompetitionUI(ScreenBase):
 
 if __name__ == "__main__":
     # 手动测试: python3 -m UI.display_ui
-    ui = CompetitionUI(force_local=False)
+    ui = CompetitionUI()
     for i in range(1, 6):
         ui.update_status(i, ["五棱柱", "正四面体", "球体", "圆柱体", "锥体"][i - 1], i)
         print(f"已推送 #{i}")

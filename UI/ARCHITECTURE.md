@@ -194,7 +194,6 @@ while not stop_round:
 - `LOCK_FILE` 退出时不删除；依赖 `_competition_running()` 检查 pid 存活。若 pid 被复用可能误判。
 - `start_competition.sh` 在 `CompetitionApp.boot()` 之前检查锁，首次启动不会触发「比赛模式门禁」分支，只有残留锁时才生效。
 - 本地 Tk 兜底窗口已移除；`:8756` 不可达时装置屏无显示，只能通过执行页 `/screen` 预览。
-- `CompetitionUI` 的 `force_local`/`fullscreen` 参数保留未用。
 - `PREFETCH_STAGE` 依赖「机械臂已离开相机视野」，现场需确认；开启后每件约省 `0.3~0.5s`。
 - 启动键的 GPIO 依赖 `Hobot.GPIO`，容器需 `--privileged`；USB 键依赖 `/dev/input` 透传。
 - 复盘目录保留 `IS_RUNS_KEEP=30` 轮，超出自动删除。

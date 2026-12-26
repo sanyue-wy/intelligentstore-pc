@@ -176,9 +176,6 @@ class VisionService(VisionServiceBase):
             if values:
                 self._white_control_revision = getattr(self, "_white_control_revision", 0) + 1
 
-    # Public alias retained for callers that report controls after applying them.
-    record_camera_controls = white_map_camera_controls_applied
-
     @staticmethod
     def _white_json(value):
         if isinstance(value, np.ndarray):
@@ -508,10 +505,6 @@ class VisionService(VisionServiceBase):
         return self._grabber.camera if self._grabber else None
 
     @property
-    def camera_connected(self) -> bool:
-        return bool(self._grabber and self._grabber.connected)
-
-    @property
     def capabilities(self) -> VisionCapabilities:
         return VisionCapabilities(
             supports_hsv_tuning=True, supports_mask_preview=True,
@@ -537,20 +530,6 @@ class VisionService(VisionServiceBase):
         self._revoke_pick("tray_camera_changed")
         with self._white_map_lock:
             self._cam_cfg = cfg
-            self._white_controls = {"requested": {}, "applied": {}}
-            self.camera_capabilities = None
-            self.camera_baseline = None
-        if was:
-            self.start()
-
-    def set_camera_config(self, **overrides):
-        """调试工具用: 直接改相机配置 (type/path/exposure_us ...), 运行中会自动重启采集。"""
-        was = self._running
-        if was:
-            self.stop()
-        self._revoke_pick("tray_camera_changed")
-        with self._white_map_lock:
-            self._cam_cfg.update(overrides)
             self._white_controls = {"requested": {}, "applied": {}}
             self.camera_capabilities = None
             self.camera_baseline = None

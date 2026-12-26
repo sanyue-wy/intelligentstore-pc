@@ -563,7 +563,7 @@ def _g_residual_poly(ctx: Ctx, th: Dict[str, float]) -> Tuple[Optional[bool], st
     order = ts.get("residual")
     det = {"order": order, "effect": eff, "min_gain_mm": th["residual_min_gain_mm"]}
     if not eff:
-        return True, f"未使用残差多项式 (参考点 <5 个或 residual=none), 无需判定", det
+        return True, "未使用残差多项式 (参考点 <5 个或 residual=none), 无需判定", det
     if not eff.get("applied"):
         return False, (f"残差多项式无收益, 已自动停用: 开残差后平均误差 "
                        f"{eff.get('with_mm')}mm 反而 >= 不开的 {eff.get('without_mm')}mm "

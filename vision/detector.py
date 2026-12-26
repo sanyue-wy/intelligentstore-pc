@@ -24,8 +24,7 @@ ColorRange 已上移至 interfaces.py 作为 UI 契约的一部分, 此处仅 re
 from __future__ import annotations
 import os
 import logging
-from dataclasses import dataclass
-from typing import List, Tuple, Dict, Optional
+from typing import List, Dict, Optional
 import cv2
 import numpy as np
 

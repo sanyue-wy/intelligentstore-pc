@@ -34,7 +34,6 @@ class ReplayCamera(VisionCamera):
         self._next_t = 0.0
         self._size = (int(width or 0), int(height or 0))
         self.last_error = ""
-        self.current_name = ""
 
     def open(self) -> bool:
         self.close()
@@ -82,7 +81,6 @@ class ReplayCamera(VisionCamera):
             if not ok and self.loop:
                 self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 ok, frame = self._cap.read()
-            self.current_name = f"{os.path.basename(self.path)}#{int(self._cap.get(cv2.CAP_PROP_POS_FRAMES))}"
         elif self._files:
             if self._idx >= len(self._files):
                 if not self.loop:
@@ -91,7 +89,6 @@ class ReplayCamera(VisionCamera):
             f = self._files[self._idx]
             self._idx += 1
             frame = cv2.imread(f)
-            self.current_name = os.path.basename(f)
         if frame is None:
             return False, None
         if self._size[0] > 0 and self._size[1] > 0 and frame.shape[1::-1] != self._size:

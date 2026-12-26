@@ -100,12 +100,11 @@
 | 成员 | 签名 | 说明 |
 |---|---|---|
 | `SCREEN_W` / `SCREEN_H` | `800` / `480` | 大屏分辨率 |
-| `__init__` | `__init__(endpoint: str = None, force_local: bool = False, fullscreen: bool = True)` | `endpoint` 缺省读 `X5_SCREEN_ENDPOINT`，默认 `http://127.0.0.1:8756/api/screen`；后两个参数保留但不再使用 |
+| `__init__` | `__init__(endpoint: str = None)` | `endpoint` 缺省读 `X5_SCREEN_ENDPOINT`，默认 `http://127.0.0.1:8756/api/screen` |
 | `update_status` | `update_status(seq, name, total, image_path: str = "", stage: str = "分拣中") -> None` | 非阻塞推送 |
 | `flush` | `flush(timeout: float = 1.0) -> bool` | 等推送完成；赛规要求显示完才继续 |
 | `state` | `@property state -> dict` | `seq/name/total/stage/image_path/screen_service_ok` |
 | `render` | `render()` | 返回 PIL `Image` |
-| `set_image` / `set_image_bytes` | `set_image(path: str) -> None` / `set_image_bytes(data: bytes) -> None` | 设置图片 |
 | `reset` | `reset(stage: str = "待机") -> None` | 回待机 |
 | `close` | `close() -> None` | 关闭客户端 |
 | `hold` | `hold(seconds: float = 5.0) -> None` | `time.sleep` |
@@ -141,7 +140,6 @@ GPIO 消抖 `50ms`，轮询 `0.01s`；`START_KEY_CODES` 为空表示任意键。
 | `DEFAULT_ENDPOINT` | 环境变量 `X5_SCREEN_ENDPOINT`，默认 `http://127.0.0.1:8756/api/screen` | 模块常量 |
 | `__init__` | `__init__(endpoint: str = DEFAULT_ENDPOINT, timeout: float = 2.0, quiet: bool = True)` | 启动后台线程 |
 | `show` | `show(seq, name: str, total: int, image_path: str = "", stage: str = "分拣中", color: str = "") -> None` | 非阻塞，队列容量 8，只保留最新 |
-| `show_image_bytes` | `show_image_bytes(seq, name: str, total: int, data: bytes, stage: str = "分拣中") -> None` | 图片以 base64 推送 |
 | `show_frame` | `show_frame(png: bytes, seq=0, name: str = "", total: int = 0, stage: str = "分拣中") -> None` | 入队 `{"cmd":"frame","frame":base64(png),"seq","name","total","stage"}`；队列满时丢最旧只留最新；`show()` 不变 |
 | `flush` | `flush(timeout: float = 1.0) -> bool` | 等队列清空 |
 | `available` | `available() -> bool` | 最近 10s 内有成功推送 |
@@ -338,7 +336,6 @@ UI 不订阅任何 topic；视觉与通讯由直接函数调用使用，不经�
 - `SortingClientLike` 未声明 `send_estop` 及 `latest_status/is_connected/is_mock/link_description`，但 UI 在用（见第 6 节）。
 - `UI/display_ui.py` 模块 docstring 仍写「无大屏服务时回退到本地 Tk 窗口」，类 docstring 与实现写「本地 Tk 兜底已移除」。
 - `UI/precheck.py` 模块 docstring 写大屏不可达时「只能本地窗口兜底」，本地窗口实际已移除。
-- `CompetitionUI.__init__` 的 `force_local`/`fullscreen` 参数保留但不使用。
 - `UI/run_page.py` 模块 docstring 写「开始 / 停止本轮 / 急停 / 一键重启 四个按钮」，页面实际有五个按钮（含「刷新自检」）。
 - `start_competition.sh` 在启动前检查比赛锁，而锁文件由 `CompetitionApp.boot()` 写入；上一轮退出后 `LOCK_FILE` 未删除，需靠 `_competition_running()` 校验 pid 是否存活。
 - `ScreenClient.show` 有 `color` 参数，`CompetitionUI.update_status` 未传。
