@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import functools
 import threading
 from typing import Dict, Optional, Tuple
 
@@ -118,6 +119,7 @@ class GridModel:
             return {k: v[0] for k, v in self._slot_images.items()}
 
 
+@functools.lru_cache(maxsize=64)
 def _get_font(size: int):
     from UI.display_ui import _font
     return _font(max(8, int(round(size))))
