@@ -4,11 +4,10 @@
 #
 # 检查项（任一失败退出码 1，全部通过退出码 0）：
 #   1. 容器 intelligentstoring 存在且在运行
-#   2. 容器内依赖齐备 (tkinter / pyserial / opencv / PIL / psutil / 字体 / xdpyinfo)
+#   2. 容器内依赖齐备 (pyserial / opencv / PIL / psutil / 字体)
 #   3. 比赛大屏服务 x5_bigscreen 为 active，且物理屏上确有「分拣信息」窗口
 #   4. 物理屏 :0 可用，framebuffer = 800x480，DPMS 已禁用（不会自动黑屏）
 #   5. 远程服务 8756 /healthz 有响应（调试界面镜像通道）
-#   6. 若调试工作台在运行：:99 可用且确有可见窗口
 #   7. 磁盘/内存余量（磁盘已损坏，低于阈值要提前告警）
 #   8. 最近 10 分钟内服务是否有意外重启（NRestarts 增长）
 #
@@ -59,7 +58,7 @@ fi
 # ---- 2. 依赖 ----
 if [ "$HCONTAINER" = 1 ] && [ -x "$PROVISION" ]; then
     if out=$("$PROVISION" --check-only --quiet 2>&1); then
-        add ok "容器依赖齐备" "tkinter/pyserial/opencv/PIL/psutil/字体"
+        add ok "容器依赖齐备" "pyserial/opencv/PIL/psutil/字体"
     else
         add fail "容器依赖缺失" "$(echo "$out" | head -1)"
     fi

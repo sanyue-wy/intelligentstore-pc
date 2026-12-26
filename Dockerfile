@@ -8,12 +8,11 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    LANG=C.UTF-8 \
-    DISPLAY=:0
+    LANG=C.UTF-8
 
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-        python3 python3-pip python3-tk python3-dev ca-certificates libgl1 libglib2.0-0 \
-        openssh-client xauth x11-utils x11-xserver-utils procps \
+        python3 python3-pip python3-dev ca-certificates libgl1 libglib2.0-0 \
+        openssh-client procps \
         fonts-wqy-zenhei fonts-wqy-microhei fontconfig \
     && rm -rf /var/lib/apt/lists/*
 
@@ -23,20 +22,6 @@ RUN printf 'numpy==1.26.4\nopencv-python==4.11.0.86\nopencv-python-headless==4.1
     && pip install --no-cache-dir -c /etc/pip-constraints.txt numpy opencv-python pillow psutil pyserial onnxruntime \
     && pip install --no-cache-dir -c /etc/pip-constraints.txt --index-url https://download.pytorch.org/whl/cpu torch \
     && pip install --no-cache-dir -c /etc/pip-constraints.txt ultralytics onnx
-
-# 项目源码硬编码 "Segoe UI"(Windows 字体) -> 映射到文泉驿微米黑
-RUN printf '%s\n' \
-      '<?xml version="1.0"?>' \
-      '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">' \
-      '<fontconfig>' \
-      '  <alias binding="same"><family>Segoe UI</family><prefer><family>WenQuanYi Micro Hei</family></prefer></alias>' \
-      '  <match target="pattern">' \
-      '    <test qual="any" name="family"><string>Segoe UI</string></test>' \
-      '    <edit name="family" mode="assign" binding="strong"><string>WenQuanYi Micro Hei</string></edit>' \
-      '  </match>' \
-      '</fontconfig>' \
-      > /etc/fonts/conf.d/99-segoe-alias.conf \
-    && fc-cache -f > /dev/null
 
 WORKDIR /app
 CMD ["sleep", "infinity"]

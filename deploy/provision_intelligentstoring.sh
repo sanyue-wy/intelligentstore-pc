@@ -34,8 +34,6 @@ set -uo pipefail
 CONTAINER=${CONTAINER:-intelligentstoring}
 IMAGE=${IMAGE:-ubuntu:22.04}
 HOST_DIR=${HOST_DIR:-"$(cd "$(dirname "$0")/.." && pwd)"}   # 默认 = 本脚本所在工程目录
-# 调试界面虚拟屏（物理屏 :0 留给比赛大屏，绝不与调试窗口抢）
-UI_DISPLAY=${UI_DISPLAY:-:99}
 UI_SIZE=${UI_SIZE:-1280x820}
 LOG_DIR=${LOG_DIR:-/var/log/intelligentstoring}
 
@@ -43,8 +41,8 @@ LOG_DIR=${LOG_DIR:-/var/log/intelligentstoring}
 PIP_INDEX=${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
 PIP_HOST=${PIP_HOST:-pypi.tuna.tsinghua.edu.cn}
 
-# apt 包：Python3.10 / 图像 / X 工具 / 中文字体 / ssh(一键转换连笔记本)
-APT_PACKAGES="python3 python3-pip python3-tk python3-dev ca-certificates libgl1 libglib2.0-0 openssh-client xauth x11-utils x11-xserver-utils fonts-wqy-zenhei fonts-wqy-microhei fontconfig procps"
+# apt 包：Python3.10 / 图像 / 中文字体 / ssh(一键转换连笔记本)
+APT_PACKAGES="python3 python3-pip python3-dev ca-certificates libgl1 libglib2.0-0 openssh-client fonts-wqy-zenhei fonts-wqy-microhei fontconfig procps"
 # pip 包：numpy 必须 < 2 (宿主 hobot_dnn 按 numpy 1.x 编译), opencv 4.11 是最后支持 numpy 1.x 的版本
 # 版本与根目录 requirements.txt / requirements-export.txt 一致 (改一处要同步)
 # 每项带单引号: 要原样传进容器里的 bash, 否则 '<' 会被当成重定向
@@ -121,19 +119,15 @@ create_container() {
     #   --privileged   摄像头 /dev/video*、串口 /dev/ttyACM*、BPU 设备节点需要
     #   --network host 容器内直接用 127.0.0.1:8756 访问宿主大屏服务, 执行页 :8088 直接对外
     #   /dev           透传硬件节点
-    #   /tmp/.X11-unix X11 socket（连接宿主 :0 / :99）
     #   $LOG_DIR       程序日志落在宿主机独立目录, 由宿主 logrotate 统一轮转
     #   BPU_ARGS       宿主 BPU 运行库只读挂载 (deploy/bpu_bridge.sh 生成)
     mkdir -p "$LOG_DIR" || die "无法创建日志目录 $LOG_DIR"
     docker run -d --name "$CONTAINER" --privileged --network host \
         -v "$HOST_DIR:/app" \
         -v /dev:/dev \
-        -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
-        -v /root/.Xauthority:/root/.Xauthority:ro \
         -v "$LOG_DIR:$LOG_DIR" \
         "${BPU_ARGS[@]}" \
         -w /app \
-        -e DISPLAY="$UI_DISPLAY" \
         -e PYTHONUNBUFFERED=1 \
         -e TZ=Asia/Shanghai \
         --restart unless-stopped \
@@ -176,21 +170,15 @@ ensure_container() {
 
 # -------------------------------------------------------- 2. 依赖检查 ----
 # python 侧：一次 import 全部模块，任何缺失都会失败
-PY_CHECK='import tkinter, serial, numpy, cv2, PIL, psutil, onnxruntime'
+PY_CHECK='import serial, numpy, cv2, PIL, psutil, onnxruntime'
 apt_ok() {
-    dexec "dpkg -s python3-tk >/dev/null 2>&1 && dpkg -s x11-utils >/dev/null 2>&1 \
-           && dpkg -s fonts-wqy-microhei >/dev/null 2>&1"
+    dexec "dpkg -s fonts-wqy-microhei >/dev/null 2>&1"
 }
 py_ok() {
     dexec "python3 -c '$PY_CHECK'" >/dev/null 2>&1
 }
-font_ok() {
-    # 项目代码写死 "Segoe UI"，容器内已映射到文泉驿微米黑
-    dexec "test -f /etc/fonts/conf.d/99-segoe-alias.conf && fc-match 'Segoe UI' | grep -qi wqy"
-}
-xdpy_ok() { dexec "command -v xdpyinfo >/dev/null 2>&1"; }
 
-all_ok() { apt_ok && py_ok && font_ok && xdpy_ok; }
+all_ok() { apt_ok && py_ok; }
 
 if [ "$CHECK_ONLY" = 1 ]; then
     if ! container_running; then
@@ -201,15 +189,13 @@ if [ "$CHECK_ONLY" = 1 ]; then
     fail=""
     apt_ok   || fail="$fail apt"
     py_ok    || fail="$fail python-modules"
-    font_ok  || fail="$fail font-alias"
-    xdpy_ok  || fail="$fail xdpyinfo"
     dexec "cd /app && python3 -c 'from vision.yolo_engine import is_bpu_available as f; import sys; sys.exit(0 if f() else 1)'" >/dev/null 2>&1 \
         || echo "[check][警告] 容器内 BPU 不可用 (不计入失败)" >&2
     if [ -n "$fail" ]; then
         echo "[check] 缺失:$fail" >&2
         exit 1
     fi
-    log "依赖检查通过（容器运行中，apt/python/字体/X 工具齐备）"
+    log "依赖检查通过（容器运行中，apt/python/字体齐备）"
     exit 0
 fi
 
@@ -269,31 +255,6 @@ else
     warn "BPU 运行库: 容器内不可用 (YOLO 退回 CPU)。排查: 宿主执行 deploy/bpu_doctor.sh"
 fi
 
-# ------------------------------------------------------- 5. 字体别名  ----
-if ! font_ok; then
-    log "写入 Segoe UI -> WenQuanYi Micro Hei 字体别名 ..."
-    # 项目里字体族写死 "Segoe UI"（Windows 字体），容器内映射到文泉驿，避免豆腐块
-    cat > /tmp/_99-segoe-alias.conf <<'FONTCONF'
-<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <alias binding="same"><family>Segoe UI</family><prefer><family>WenQuanYi Micro Hei</family></prefer></alias>
-  <match target="pattern">
-    <test qual="any" name="family"><string>Segoe UI</string></test>
-    <edit name="family" mode="assign" binding="strong"><string>WenQuanYi Micro Hei</string></edit>
-  </match>
-</fontconfig>
-FONTCONF
-    docker cp /tmp/_99-segoe-alias.conf "$CONTAINER:/etc/fonts/conf.d/99-segoe-alias.conf" \
-        >/dev/null || die "docker cp 字体配置失败"
-    rm -f /tmp/_99-segoe-alias.conf
-    dexec "fc-cache -f > /dev/null 2>&1"
-    font_ok || die "字体别名写入后 fc-match 仍不匹配"
-    log "字体别名已生效"
-else
-    log "字体别名已存在，跳过"
-fi
-
 # ------------------------------------------------- 6. 运行时目录准备  ----
 # 容器内日志目录（挂载自宿主 /var/log/intelligentstoring，独立文件系统边界，
 # 由宿主 logrotate 负责轮转）。
@@ -313,5 +274,5 @@ if ! all_ok; then
     die "依赖补齐后自检仍未通过，请手动排查：docker exec -it $CONTAINER bash"
 fi
 
-log "完成：容器 $CONTAINER 运行中，依赖齐备 (python3.10/tkinter/pyserial/opencv/onnxruntime/字体/X 工具)"
+log "完成：容器 $CONTAINER 运行中，依赖齐备 (python3.10/pyserial/opencv/onnxruntime/字体)"
 exit 0
