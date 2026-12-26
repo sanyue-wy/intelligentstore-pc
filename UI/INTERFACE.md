@@ -283,13 +283,10 @@ UI 不订阅任何 topic；视觉与通讯由直接函数调用使用，不经�
 | `START_KEY_CODES` | 空 | 只认这些键码；空=任意键 |
 | `START_GPIO_PIN` | 空 | GPIO 启动键 BOARD 编号（如 `37`） |
 | `START_DELAY_S` | `1.0` | `auto` 源等待秒数 |
-| `COMMIT_CONF` | `0.45` | 低于此置信度先抖料重扫 |
+| `COMMIT_CONF` | `0.45` | 低于此置信度先重扫 |
 | `MAX_UNCERTAIN_RETRY` | `2` | 不确定时最多重扫次数 |
 | `PREFETCH_STAGE` | `0` | 提前扫描阶段（`4/5`），`0` 关闭 |
-| `IDLE_GUARD_S` | `9.0` | 动作看门狗阈值 |
-| `MAX_EMPTY_SHAKES` | `2` | 空盘抖料次数上限 |
 | `MAX_FAILS_PER_SPOT` | `3` | 同一位置失败几次后跳过 |
-| `MAX_BLOCKED_SHAKES` | `2` | 只剩被跳过件时抖料次数上限 |
 | `MAX_CONSEC_FAILS` | `8` | 连续失败几次结束本轮 |
 | `MAX_ROUND_FAILS` | `20` | 累计失败几次结束本轮 |
 | `SORT_TIMEOUT_S` | `12.0` | 单件超时（秒） |
@@ -311,7 +308,7 @@ UI 不订阅任何 topic；视觉与通讯由直接函数调用使用，不经�
 | `python3 UI/run_competition.py` | 无；读环境变量 | `0` 正常；`75` 请求重启（`start_competition.sh` 据此拉起） |
 | `python3 UI/precheck.py` | 无 | `0` 无 `error` 项；`1` 有 `error` 项 |
 | `python3 -m UI.display_ui` | 无 | `0`；推送 1~5 号示例后退出 |
-| `./start_competition.sh` | 无；透传 `EXPECTED_TOTAL`、`START_*`、`STM_PORT`、`ALLOW_MOCK`、`USE_SYNTHETIC_CAM`、`SCAN_FRAMES`、`IS_*`、`COMMIT_CONF`、`PREFETCH_STAGE`、`IDLE_GUARD_S`、`ONESHOT`、`SORT_TIMEOUT_S`、`MAX_*` | 非零：比赛锁存在且视觉门禁未过 |
+| `./start_competition.sh` | 无；透传 `EXPECTED_TOTAL`、`START_*`、`STM_PORT`、`ALLOW_MOCK`、`USE_SYNTHETIC_CAM`、`SCAN_FRAMES`、`IS_*`、`COMMIT_CONF`、`ONESHOT`、`SORT_TIMEOUT_S`、`SORT_SHOT_DIR`、`FINAL_HOLD_S`、`MAX_*` | 非零：比赛锁存在且视觉门禁未过 |
 | `./is.sh run` | 同 `start_competition.sh` | 同上 |
 | `./is.sh precheck` | 无 | 同 `UI/precheck.py` |
 | `./is.sh race on\|off` | `on` 开 systemd 自启；`off` 关；无参看状态 | 0 |

@@ -847,7 +847,7 @@ class TestColorArbitration(unittest.TestCase):
         """兼容两种出厂格式:
 
         * 旧 23 类 "形状+颜色" 耦合模型: 每条含 model_color, color 可为 None/色键;
-        * 新 8 类纯形状模型: 每条 color=None、无 model_color, 但必须有字符串 name
+        * 新 12 类纯形状模型: 每条 color=None、无 model_color, 但必须有字符串 name
           (英文类名) 与英文 shape_cn, 颜色完全交给 HSV。
         """
         import json
@@ -857,9 +857,13 @@ class TestColorArbitration(unittest.TestCase):
             meta = json.load(f)
         old_shapes = {"hollow_cube", "tri_prism", "hemisphere", "cone",
                       "penta_prism", "tetrahedron", "cylinder"}
-        pure_shapes = {"tetrahedron", "hollow_cube", "cylinder",
-                       "regular_hexagonal_prism", "triangular_prism", "tri_prism",
-                       "triangular_pyramid", "hemisphere", "cone"}
+        pure_shapes = {"cube", "hexagonal_prism", "cylinder", "cuboid",
+                       "quadrangular_pyramid", "tetrahedron", "tri_prism",
+                       "hemisphere", "cone", "pentagonal_prism",
+                       "rectangular_prism", "sphere",
+                       # 兼容旧 8 类纯形状命名
+                       "hollow_cube", "regular_hexagonal_prism",
+                       "triangular_prism", "triangular_pyramid"}
         cn = meta.get("color_names") or {}
         classes = meta.get("classes") or []
         self.assertTrue(classes)
@@ -872,7 +876,7 @@ class TestColorArbitration(unittest.TestCase):
                     self.assertIn(c["model_color"], cn, c)
                 self.assertIn(c.get("color"), (None,) + tuple(cn), c)
         else:
-            # 新 8 类纯形状 (sync_classes 的产物)
+            # 新 12 类纯形状 (sync_classes 的产物)
             for i, c in enumerate(classes):
                 self.assertEqual(c.get("id"), i, c)
                 self.assertIsInstance(c.get("name"), str, c)
@@ -884,7 +888,7 @@ class TestColorArbitration(unittest.TestCase):
                 self.assertTrue(c.get("shape_display_cn"), c)
 
     def test_pure_shape_sync_scan_end_to_end(self):
-        """真链路: sync_classes 产出的 8 类临时 classes.json -> detector -> scan()。
+        """真链路: sync_classes 产出的 12 类临时 classes.json -> detector -> scan()。
 
         断言英文 shape_cn 继续作为 category 第一段 (planner 映射不破), 大屏 label
         是「中文色名 + 中文形状名」, 且纯形状没有 model_color -> 零冲突。
@@ -904,19 +908,23 @@ class TestColorArbitration(unittest.TestCase):
                 return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
 
         expected_sha = real_sha()   # 本检出 (含现场标定) 的基线, 只要求测试前后不变
-        names = ["tetrahedron", "hollow_cube", "cylinder",
-                 "regular_hexagonal_prism", "triangular_prism",
-                 "triangular_pyramid", "hemisphere", "cone"]
-        shape_cn = {"tetrahedron": "tetrahedron", "hollow_cube": "hollow_cube",
-                    "cylinder": "cylinder", "regular_hexagonal_prism": "regular_hexagonal_prism",
-                    "triangular_prism": "tri_prism", "triangular_pyramid": "triangular_pyramid",
-                    "hemisphere": "hemisphere", "cone": "cone"}
+        names = ["cube", "hexagonal_prism", "cylinder", "cuboid",
+                 "quadrangular_pyramid", "tetrahedron", "triangular_prism",
+                 "hemisphere", "cone", "pentagonal_prism",
+                 "rectangular_prism", "sphere"]
+        shape_cn = {"cube": "cube", "hexagonal_prism": "hexagonal_prism",
+                    "cylinder": "cylinder", "cuboid": "cuboid",
+                    "quadrangular_pyramid": "quadrangular_pyramid",
+                    "tetrahedron": "tetrahedron", "triangular_prism": "tri_prism",
+                    "hemisphere": "hemisphere", "cone": "cone",
+                    "pentagonal_prism": "pentagonal_prism",
+                    "rectangular_prism": "rectangular_prism", "sphere": "sphere"}
         spec = importlib.util.spec_from_file_location(
-            "shape8_convert_model_e2e", os.path.join(root, "tools", "convert_model.py"))
+            "shape12_convert_model_e2e", os.path.join(root, "tools", "convert_model.py"))
         cm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cm)
 
-        tmp = tempfile.mkdtemp(prefix="shape8_e2e_")
+        tmp = tempfile.mkdtemp(prefix="shape12_e2e_")
         self.addCleanup(shutil.rmtree, tmp, True)
         cls = os.path.join(tmp, "classes.json")
         yml = os.path.join(tmp, "data.yaml")
@@ -940,8 +948,8 @@ class TestColorArbitration(unittest.TestCase):
         for n in names:
             self.assertEqual(cm_meta[n]["shape_cn"], shape_cn[n], n)
             self.assertEqual(cm_meta[n]["height_mm"], 30, n)
+            self.assertIs(cm_meta[n]["thin_wall"], False, n)
             self.assertNotIn("model_color", cm_meta[n], n)
-        self.assertTrue(cm_meta["hollow_cube"]["thin_wall"])
 
         self._detecting("hemisphere")
         t = self._scan(svc)[0]
@@ -956,10 +964,10 @@ class TestColorArbitration(unittest.TestCase):
         self.assertEqual(t.category, "cone|red|")
         self.assertEqual(t.label, "红色圆锥")
 
-        self._detecting("hollow_cube")
+        self._detecting("cube")
         t = self._scan(svc)[0]
-        self.assertEqual(t.category, "hollow_cube|red|")
-        self.assertEqual(t.label, "红色镂空立方体")
+        self.assertEqual(t.category, "cube|red|")
+        self.assertEqual(t.label, "红色正方体")
         self.assertFalse(t.diagnostics.get("color_conflict"))
         self.assertEqual(real_sha(), expected_sha, "测试结束后真 classes.json 被改动")
 

@@ -468,18 +468,25 @@ class SshBatchModeTest(unittest.TestCase):
 
 
 class TestPureShapeSync(unittest.TestCase):
-    """v3: 23 类 "形状+颜色" -> 8 类纯形状的类别同步 (只用临时文件, 不碰真 classes.json)。"""
+    """v3: 23 类 "形状+颜色" -> 12 类纯形状的类别同步 (只用临时文件, 不碰真 classes.json)。"""
 
-    PURE_NAMES = ["tetrahedron", "hollow_cube", "cylinder",
-                  "regular_hexagonal_prism", "triangular_prism",
-                  "triangular_pyramid", "hemisphere", "cone"]
-    SHAPE_CN = {"tetrahedron": "tetrahedron", "hollow_cube": "hollow_cube",
-                "cylinder": "cylinder", "regular_hexagonal_prism": "regular_hexagonal_prism",
-                "triangular_prism": "tri_prism", "triangular_pyramid": "triangular_pyramid",
-                "hemisphere": "hemisphere", "cone": "cone"}
-    DISPLAY_CN = {"tetrahedron": "四面体", "hollow_cube": "镂空立方体", "cylinder": "圆柱",
-                  "regular_hexagonal_prism": "正六棱柱", "triangular_prism": "三棱柱",
-                  "triangular_pyramid": "三棱锥", "hemisphere": "半球", "cone": "圆锥"}
+    PURE_NAMES = ["cube", "hexagonal_prism", "cylinder", "cuboid",
+                  "quadrangular_pyramid", "tetrahedron", "triangular_prism",
+                  "hemisphere", "cone", "pentagonal_prism",
+                  "rectangular_prism", "sphere"]
+    SHAPE_CN = {"cube": "cube", "hexagonal_prism": "hexagonal_prism",
+                "cylinder": "cylinder", "cuboid": "cuboid",
+                "quadrangular_pyramid": "quadrangular_pyramid",
+                "tetrahedron": "tetrahedron", "triangular_prism": "tri_prism",
+                "hemisphere": "hemisphere", "cone": "cone",
+                "pentagonal_prism": "pentagonal_prism",
+                "rectangular_prism": "rectangular_prism", "sphere": "sphere"}
+    DISPLAY_CN = {"cube": "正方体", "hexagonal_prism": "六棱柱", "cylinder": "圆柱",
+                  "cuboid": "长方体", "quadrangular_pyramid": "四棱锥",
+                  "tetrahedron": "四面体", "triangular_prism": "三棱柱",
+                  "hemisphere": "半球", "cone": "圆锥",
+                  "pentagonal_prism": "五棱柱", "rectangular_prism": "矩形棱柱",
+                  "sphere": "球体"}
     REAL_CLASSES = os.path.join(ROOT, "vision", "classes.json")
     # 真实 classes.json 的 hash 在 setUp 里动态记录: 现场标定会合法改变它,
     # 测试只负责证明 sync_classes 没有改动它。
@@ -493,7 +500,7 @@ class TestPureShapeSync(unittest.TestCase):
     def setUp(self):
         self._saved = (cm.CLASSES_JSON, cm.DATA_YAML)
         self.real_sha = self._sha_lf(self.REAL_CLASSES)   # 本检出 (含现场标定) 的基线
-        self.tmp = tempfile.mkdtemp(prefix="shape8_sync_")
+        self.tmp = tempfile.mkdtemp(prefix="shape12_sync_")
         self.classes = os.path.join(self.tmp, "classes.json")
         self.yaml = os.path.join(self.tmp, "data.yaml")
         legacy_classes = [
@@ -521,11 +528,11 @@ class TestPureShapeSync(unittest.TestCase):
     def test_pure_shape_defaults_table(self):
         self.assertEqual(set(cm.PURE_SHAPE_DEFAULTS), set(self.PURE_NAMES))
         self.assertEqual(cm.PURE_SHAPE_DEFAULTS["triangular_prism"]["shape_cn"], "tri_prism")
-        self.assertTrue(cm.PURE_SHAPE_DEFAULTS["hollow_cube"]["thin_wall"])
         for n, d in cm.PURE_SHAPE_DEFAULTS.items():
             self.assertEqual(d["shape_cn"], self.SHAPE_CN[n], n)
             self.assertEqual(d["shape_display_cn"], self.DISPLAY_CN[n], n)
             self.assertEqual(d["height_mm"], 30, n)
+            self.assertIs(d["thin_wall"], False, n)
 
     def test_class_lookup_key_fallbacks(self):
         self.assertEqual(cm._class_lookup_key({"name": "tetrahedron", "id": 0}),
@@ -542,7 +549,7 @@ class TestPureShapeSync(unittest.TestCase):
 
         data = self._load()
         classes = data["classes"]
-        self.assertEqual(len(classes), 8)
+        self.assertEqual(len(classes), 12)
         for i, c in enumerate(classes):
             n = self.PURE_NAMES[i]
             self.assertIsInstance(c["id"], int, c)
@@ -554,10 +561,7 @@ class TestPureShapeSync(unittest.TestCase):
             self.assertIsNone(c["color"], c)
             self.assertNotIn("model_color", c, c)
             self.assertEqual(c["height_mm"], 30, c)
-            if n == "hollow_cube":
-                self.assertTrue(c["thin_wall"], c)
-            else:
-                self.assertNotIn("thin_wall", c, c)
+            self.assertIs(c["thin_wall"], False, c)
 
         # 旧类别全部进 _unused_classes, 不丢现场元数据
         self.assertEqual(len(data["_unused_classes"]), 23)
@@ -570,7 +574,7 @@ class TestPureShapeSync(unittest.TestCase):
         self.assertEqual(cn["orange"], "橙色")        # 现场原值
         self.assertEqual(cn["red"], "红色")           # 原为空串
 
-        # data.yaml 同步成 0..7 英文类名
+        # data.yaml 同步成 0..11 英文类名
         with open(self.yaml, encoding="utf-8") as f:
             y = f.read()
         for i, n in enumerate(self.PURE_NAMES):
@@ -596,11 +600,11 @@ class TestPureShapeSync(unittest.TestCase):
         cm.sync_classes(self.PURE_NAMES)             # 二次同步必须幂等
         data = self._load()
         by_name = {c["name"]: c for c in data["classes"]}
-        self.assertEqual(len(data["classes"]), 8)
+        self.assertEqual(len(data["classes"]), 12)
         self.assertEqual(by_name["cylinder"]["height_mm"], 27)
         self.assertEqual(by_name["cylinder"]["proj_h_mm"], 12.5)
         self.assertIs(by_name["tetrahedron"]["thin_wall"], False)
-        self.assertTrue(by_name["hollow_cube"]["thin_wall"])
+        self.assertIs(by_name["cube"]["thin_wall"], False)
 
     def test_load_class_names_returns_strings(self):
         from vision.yolo_engine import load_class_names

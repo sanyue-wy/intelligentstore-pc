@@ -12,7 +12,7 @@ x5_remote_server.py — RDK X5「比赛大屏 + 调试界面远程化」统一�
 
   [A] /screen —— 分拣成功页（唯一允许上物理屏的内容）
       渲染成 800x480 JPEG，推给物理屏窗口和远程客户端。
-      状态来源: competition/display_ui.py → ws send {cmd:"show",...}
+      状态来源: UI/display_ui.py → ws send {cmd:"show",...}
 
   [B] /ui —— 调试/比赛操作界面的「远程镜像 + 远程控制」
       调试程序跑在独立虚拟显示 :99（1280x820），

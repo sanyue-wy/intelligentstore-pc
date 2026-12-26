@@ -81,14 +81,13 @@ checking ──boot 成功──► standby ──fire("web"/key/gpio/enter/auto
 ```
 while not stop_round:
     EXPECTED_TOTAL 达到 → break
-    距 last_motion > IDLE_GUARD_S(9s) → shake_tray（赛规 15s 无动作保护）
     scan(SCAN_FRAMES)（或使用 prefetched）
-    无目标 → 抖料，最多 MAX_EMPTY_SHAKES(2) 次
+    无目标 → 重扫，最多 MAX_EMPTY_RESCAN(2) 次
     pick_next(skip=fail_spots, blocked=blocked, blocked_radius_px=25)
-        None → 抖料，最多 MAX_BLOCKED_SHAKES(2) 次，仍 None 结束「剩余货物无法抓取」
+        None → 结束「剩余货物无法抓取」
     assess：
-        低置信度/重叠 且 uncertain < MAX_UNCERTAIN_RETRY(2) → 抖料重扫
-        仍不建议 → 告警后硬抓
+        低置信度/重叠 且 uncertain < MAX_UNCERTAIN_RETRY(2) → 重扫
+        仍不建议 → 结束「重扫后目标仍待确认」
     slot_for(target)（永久映射）
     controller.sort_one(..., on_stage=prefetch 回调)
     success → total_done++、mark_done、update_status、flush(1.0)
@@ -114,10 +113,8 @@ while not stop_round:
 
 | 值 | 位置 | 含义 |
 |---|---|---|
-| `IDLE_GUARD_S = 9.0` | `run_competition.py` | 动作看门狗；超过则抖料 |
 | `SORT_TIMEOUT_S = 12.0` | `controller.py` | 单件任务超时 |
 | `flush(1.0)` | `run_round` | 等大屏推送完成 |
-| `MAX_FAILS_BEFORE_SHAKE = 3` | `run_competition.py` | 连续失败位置数达到则抖料 |
 | `SPOT_RADIUS_PX = 25.0` | `run_competition.py` | 同位置失败判定半径 |
 | `skip_radius_px = 15.0` | `planner.pick_next` | 暂避半径 |
 | `blocked_radius_px = 25.0` | `run_round` | 永久跳过半径 |
@@ -144,11 +141,10 @@ while not stop_round:
 | 类别首次出现即分配盒并永久记住 | 中途重扫不能换盒，否则同类分到不同盒直接丢分 |
 | 每抓一件都重新扫描 | 抓取会碰动其它件，旧坐标不可靠 |
 | `skip` 暂避、`blocked` 永久跳过 | 抓失败先换一件；同一位置反复失败视为不可达 |
-| `assess` 低置信度/重叠先抖料重扫 | 分错盒比慢更亏 |
+| `assess` 低置信度/重叠先重扫 | 分错盒比慢更亏 |
 | `GOTO_SLOT` 无 ACK 补发一次后放弃本件 | 盘未到位就抓放会放错盒；`GOTO_SLOT` 绝对槽位，重发无副作用 |
 | 用 `execute_sorting_task_ex` 而非手动 `send_move` | 固件任务本身包含取件、PERMIT、夹取、放置、归位 |
 | 大屏 `update_status` 后 `flush(1.0)` | 赛规要求显示完本件信息才分拣下一件 |
-| 动作看门狗 9s 抖料 | 赛规 15s 无动作判负，留余量 |
 | 失败上限三组（位置/连续/累计） | 防止卡在不可达位置无限循环，也防止抖料掩盖 15s 判负 |
 | 一键启动只认待机后第一次触发 | 防止运行中误按导致重启 |
 | 大屏推送后台线程 + 静默降级 | 大屏服务不可达不能拖住比赛 |
@@ -176,12 +172,12 @@ while not stop_round:
 | 串口打不开 | 重试 3 次（间隔 1.5s）；`ALLOW_MOCK=1` 转仿真，否则 `error` 并每 3s 重试 |
 | 执行页端口占用 | `RunPage.start()` 返回 `False`，只记日志，比赛继续 |
 | 大屏 `:8756` 不可达 | 推送队列丢弃/失败，`flush` 返回 `False`，本轮只提示一次 |
-| 视觉无目标 | 抖料后重扫，最多 `MAX_EMPTY_SHAKES=2` 次，然后结束 |
+| 视觉无目标 | 重扫，最多 `MAX_EMPTY_RESCAN=2` 次，然后结束 |
 | 抓空 `grip_fail` | `send_clear()`，记失败位置，换一件 |
 | 储物盘无 ACK | 补发一次；仍失败返回 `slot_fail`，本件不抓，不计位置失败 |
 | 急停 | `SortResult.fatal=True`，结束本轮，结果「急停」 |
 | 连续/累计失败超限 | 结束本轮，结果「失败过多」 |
-| 剩余件全在 blocked | 抖料 `MAX_BLOCKED_SHAKES=2` 次后结束「剩余货物无法抓取」 |
+| 剩余件全在 blocked | 结束「剩余货物无法抓取」 |
 | 流程异常 | 捕获，结果「异常」，写执行页与日志 |
 | 启动键无物理设备 | 自检 `warn`，仍可用执行页「开始」 |
 | GPIO 初始化失败 | 只记日志，其它来源不受影响 |

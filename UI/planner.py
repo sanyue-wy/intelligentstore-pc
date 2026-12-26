@@ -30,8 +30,26 @@ logger = logging.getLogger(__name__)
 
 _COLOR_CN = {"red": "红色", "orange": "橙色", "yellow": "黄色", "green": "绿色", "light_blue": "浅蓝",
              "blue": "蓝色", "purple": "紫色", "black": "黑色", "white": "白色", "gray": "灰色"}
-_SHAPE_CN = {"cube": "正方体", "circle": "圆形", "cylinder": "圆柱体", "triangle": "三角形",
-             "rectangle": "长方体", "sphere": "球体"}
+# 与 vision/classes.json 的 shape_cn -> shape_display_cn 对齐；纯 Python 兜底，不 import vision。
+_SHAPE_CN = {
+    "cube": "正方体",
+    "hexagonal_prism": "六棱柱",
+    "cylinder": "圆柱",
+    "cuboid": "长方体",
+    "quadrangular_pyramid": "四棱锥",
+    "tetrahedron": "四面体",
+    "tri_prism": "三棱柱",
+    "triangular_prism": "三棱柱",
+    "hemisphere": "半球",
+    "cone": "圆锥",
+    "pentagonal_prism": "五棱柱",
+    "rectangular_prism": "矩形棱柱",
+    "sphere": "球体",
+    # HSV 颜色退路键
+    "circle": "圆形",
+    "triangle": "三角形",
+    "rectangle": "长方体",
+}
 
 
 def display_name(target) -> str:

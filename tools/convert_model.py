@@ -48,26 +48,25 @@ ON_BOARD = platform.machine().lower() in ("aarch64", "arm64")
 TOTAL_STEPS = 9
 
 # ---------------------------------------------------------------------------
-# 纯形状模型 (best_1121, 8 类) 的默认元数据。
+# 新类别缺元数据时的默认值（照抄 vision/models/model.json 顺序与 vision/classes.json 12 类）。
 #   shape_cn          = 英文规范形状键, 继续作为 category 第一段 / UI 映射口径;
 #   shape_display_cn  = 大屏中文显示名, 只在纯形状模式拼 label 用;
 #   color             = 强制颜色 (纯形状必须为 None, 颜色交给 HSV 投票)。
 # height_mm 先给 30, 上板后用游标卡尺实测再改。
-# 注意: triangular_prism 的 shape_cn 对齐现役 23 类的 "tri_prism",
-#       保证新旧模型 category 口径不分裂 (见 UI/planner.py 与 vision/GUIDE.md)。
 # ---------------------------------------------------------------------------
 PURE_SHAPE_DEFAULTS = {
-    "tetrahedron": {"shape_cn": "tetrahedron", "shape_display_cn": "四面体", "height_mm": 30},
-    "hollow_cube": {"shape_cn": "hollow_cube", "shape_display_cn": "镂空立方体",
-                    "height_mm": 30, "thin_wall": True},
-    "cylinder": {"shape_cn": "cylinder", "shape_display_cn": "圆柱", "height_mm": 30},
-    "regular_hexagonal_prism": {"shape_cn": "regular_hexagonal_prism",
-                                "shape_display_cn": "正六棱柱", "height_mm": 30},
-    "triangular_prism": {"shape_cn": "tri_prism", "shape_display_cn": "三棱柱", "height_mm": 30},
-    "triangular_pyramid": {"shape_cn": "triangular_pyramid",
-                           "shape_display_cn": "三棱锥", "height_mm": 30},
-    "hemisphere": {"shape_cn": "hemisphere", "shape_display_cn": "半球", "height_mm": 30},
-    "cone": {"shape_cn": "cone", "shape_display_cn": "圆锥", "height_mm": 30},
+    "cube": {"shape_cn": "cube", "shape_display_cn": "正方体", "height_mm": 30, "thin_wall": False},
+    "hexagonal_prism": {"shape_cn": "hexagonal_prism", "shape_display_cn": "六棱柱", "height_mm": 30, "thin_wall": False},
+    "cylinder": {"shape_cn": "cylinder", "shape_display_cn": "圆柱", "height_mm": 30, "thin_wall": False},
+    "cuboid": {"shape_cn": "cuboid", "shape_display_cn": "长方体", "height_mm": 30, "thin_wall": False},
+    "quadrangular_pyramid": {"shape_cn": "quadrangular_pyramid", "shape_display_cn": "四棱锥", "height_mm": 30, "thin_wall": False},
+    "tetrahedron": {"shape_cn": "tetrahedron", "shape_display_cn": "四面体", "height_mm": 30, "thin_wall": False},
+    "triangular_prism": {"shape_cn": "tri_prism", "shape_display_cn": "三棱柱", "height_mm": 30, "thin_wall": False},
+    "hemisphere": {"shape_cn": "hemisphere", "shape_display_cn": "半球", "height_mm": 30, "thin_wall": False},
+    "cone": {"shape_cn": "cone", "shape_display_cn": "圆锥", "height_mm": 30, "thin_wall": False},
+    "pentagonal_prism": {"shape_cn": "pentagonal_prism", "shape_display_cn": "五棱柱", "height_mm": 30, "thin_wall": False},
+    "rectangular_prism": {"shape_cn": "rectangular_prism", "shape_display_cn": "矩形棱柱", "height_mm": 30, "thin_wall": False},
+    "sphere": {"shape_cn": "sphere", "shape_display_cn": "球体", "height_mm": 30, "thin_wall": False},
 }
 
 # color_names 为空串时补默认中文色名 (不覆盖现场已填的自定义值)。

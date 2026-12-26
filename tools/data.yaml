@@ -1,15 +1,18 @@
-# YOLOv8 训练数据集配置 —— 纯形状 8 类 (v3: YOLO 只认形状, 颜色交给 HSV)。
-# 部署 best_1121 时 tools/convert_model.py sync_classes 会把 vision/classes.json
-# 同步成同样的 0..7 顺序; 在此之前工程里的现役 classes.json 仍是 23 类基线。
+# YOLOv8 训练数据集配置 —— 纯形状 12 类 (YOLO 只认形状, 颜色交给 HSV)。
+# names 顺序与 vision/models/model.json 一致 (0..11)。
 path: ./dataset          # 下含 images/{train,val}, labels/{train,val}
 train: images/train
 val: images/val
 names:
-  0: tetrahedron
-  1: hollow_cube
+  0: cube
+  1: hexagonal_prism
   2: cylinder
-  3: regular_hexagonal_prism
-  4: triangular_prism
-  5: triangular_pyramid
-  6: hemisphere
-  7: cone
+  3: cuboid
+  4: quadrangular_pyramid
+  5: tetrahedron
+  6: triangular_prism
+  7: hemisphere
+  8: cone
+  9: pentagonal_prism
+  10: rectangular_prism
+  11: sphere

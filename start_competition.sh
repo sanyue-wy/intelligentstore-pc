@@ -8,7 +8,7 @@
 #   START_GPIO_PIN=37 ./start_competition.sh    # 用 40pin GPIO 按键启动
 #
 # 做了什么:
-#   1. 关闭网页调试台 / 调试工作台 (它们占用相机和串口, 且比赛中不能有遥控入口)
+#   1. 关闭网页调试台 (它占用相机和串口, 且比赛中不能有遥控入口)
 #   2. 视觉门禁 (A3): 比赛模式 (存在锁文件) 下门禁不过就打印原因并退出非零, 不进守护循环
 #   3. 守护运行 UI/run_competition.py: 执行页「一键重启」(退出码 75) 或程序崩溃时自动拉起,
 #      回到待机; 正常退出 (Ctrl+C) 不再拉起
@@ -19,11 +19,10 @@ CONTAINER=${CONTAINER:-intelligentstoring}
 
 if [ ! -f /.dockerenv ] && command -v docker >/dev/null 2>&1 \
    && [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = "true" ]; then
-    # 宿主: 停调试工作台, 然后进容器跑本脚本
-    # 网页调试台由容器内的 pkill 关闭 (见下方「比赛模式」段)
+    # 宿主: 进容器跑本脚本 (网页调试台由容器内的 pkill 关闭, 见下方「比赛模式」段)
     TTY=""; [ -t 0 ] && TTY="-it"
     ENVS=()
-    for v in $(env | grep -E '^(EXPECTED_TOTAL|START_|STM_PORT|ALLOW_MOCK|USE_SYNTHETIC_CAM|SCAN_FRAMES|IS_|COMMIT_CONF|PREFETCH_STAGE|IDLE_GUARD_S|ONESHOT|SORT_TIMEOUT_S|MAX_)' | cut -d= -f1); do
+    for v in $(env | grep -E '^(EXPECTED_TOTAL|START_|STM_PORT|ALLOW_MOCK|USE_SYNTHETIC_CAM|SCAN_FRAMES|IS_|COMMIT_CONF|ONESHOT|SORT_TIMEOUT_S|SORT_SHOT_DIR|FINAL_HOLD_S|MAX_)' | cut -d= -f1); do
         ENVS+=("-e" "$v=${!v}")
     done
     exec docker exec $TTY "${ENVS[@]}" "$CONTAINER" bash -lc "cd /app && ./start_competition.sh"
@@ -31,13 +30,11 @@ fi
 
 export PYTHONUNBUFFERED=1
 export IS_VISION_BACKEND=${IS_VISION_BACKEND:-yolo}
-export DISPLAY=${DISPLAY:-:0}
 LOG=${COMPETITION_LOG:-/var/log/intelligentstoring/competition.log}
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || LOG=/tmp/competition.log
 
-# 1) 比赛模式: 关闭网页调试台和调试工作台
+# 1) 比赛模式: 关闭网页调试台
 pkill -f "[v]ision_tool.py web" 2>/dev/null && echo "[比赛模式] 已关闭网页调试台"
-pkill -f "[m]ain\.py" 2>/dev/null && echo "[比赛模式] 已关闭调试工作台"
 sleep 0.5
 
 python3 -c "from vision.yolo_engine import is_bpu_available as f; print('BPU 运行库:', '可用' if f() else '不可用 (将退回 CPU, 宿主执行 deploy/bpu_doctor.sh 排查)')"

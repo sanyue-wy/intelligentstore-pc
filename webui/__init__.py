@@ -8,7 +8,7 @@
     * 比赛执行页 :8088  (UI/run_page.py, 只读 + 开始/停止/急停/重启)
 
 模块:
-    base.py       口令校验 / 静态资源 / JSON 助手
+    base.py       静态资源 / JSON 助手
     pages.py      调试台三节页面 (流程 / 通讯 / 完整) 的 HTML
     comm_debug.py 通讯调试后端
     flow_debug.py 流程调试 / 完整流程后端

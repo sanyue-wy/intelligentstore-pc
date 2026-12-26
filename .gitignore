@@ -10,5 +10,8 @@ vision/models/best_1121.pt
 vision/calib_config.json.bak
 vision/classes.json.bak
 tools/chess_images/
+tools/calib_images/
+tools/.run_page_token
 tools/.web_token
+vision_web.log
 core.*
