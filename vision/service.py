@@ -95,6 +95,7 @@ class VisionService(VisionServiceBase):
 
         self._latest_annotated: Optional[np.ndarray] = None
         self._latest_targets: List[VisionTarget] = []
+        self._last_scan_frames: Optional[Dict[str, Any]] = None
         self._fps = 0.0
         self.last_scan: Dict[str, Any] = {}
         # A2: 上一次 scan 被限位拦下的目标 (列表, 供调试台/复盘取证据); scan() 返回结构不变
@@ -601,6 +602,13 @@ class VisionService(VisionServiceBase):
         f, _, _ = self._grabber.latest()
         return f.copy() if f is not None else None
 
+    def get_last_scan_frames(self) -> Optional[Dict[str, Any]]:
+        """只读调试快照: 最近一次 scan() 的参考帧/标注图/推理图 (浅拷贝 dict, ndarray 按引用)。"""
+        with self._lock:
+            if self._last_scan_frames is None:
+                return None
+            return dict(self._last_scan_frames)
+
     # ------------------------------------------------------------ 推理输入图预览 (只读)
     def set_infer_preview_enabled(self, enabled: bool) -> bool:
         """打开/关闭「推理输入图」只读预览。比赛模式下强制关闭并返回 False。"""
@@ -760,12 +768,15 @@ class VisionService(VisionServiceBase):
         if not frames:
             msg = self._grabber.last_error if self._grabber else "视觉服务未启动"
             logger.error("scan: 没有取到新图像 (%s)", msg or "相机无图")
+            with self._lock:
+                self._last_scan_frames = None
             self.last_scan_det_rejects = []
             self.last_scan = {"ok": False, "error": msg or "no_frame", "det_rejects": [],
                               "time": time.time()}
             return [], None
         n_conf = 0
         det_rejects: List[Dict[str, Any]] = []
+        infer: Optional[np.ndarray] = None
         try:
             with self._detect_lock:
                 evidence, reason = self._update_tray(frames, packets=packets, grabber=grabber,
@@ -777,6 +788,9 @@ class VisionService(VisionServiceBase):
                 else:
                     ref = frames[-1]
                     targets = det.detect(ref)
+                raw_infer = (getattr(det, "last_infer_frame", None)
+                             if (self._infer_preview_enabled and not race_mode()) else None)
+                infer = raw_infer.copy() if raw_infer is not None else None
                 self._guard_backend_targets(targets)
                 if self.calibrator.tray_mode or self.cfg.detect.get("roi_test") == "conservative":
                     self._stamp_pick(targets, evidence, reason)
@@ -785,6 +799,8 @@ class VisionService(VisionServiceBase):
                 ann = det.annotate(ref, targets) if ref is not None else None
         except Exception:
             logger.exception("scan: 识别异常, 本次按无目标处理")
+            with self._lock:
+                self._last_scan_frames = None
             self.last_scan_det_rejects = []
             return [], frames[-1]
         t2 = time.perf_counter()
@@ -802,6 +818,12 @@ class VisionService(VisionServiceBase):
         with self._lock:
             self._latest_targets = list(visible)
             self._latest_annotated = ann
+            self._last_scan_frames = {
+                "ref": ref,
+                "ann": ann,
+                "infer": infer,
+                "time": time.time(),
+            }
         self.last_scan_det_rejects = det_rejects
         self.last_scan = {"ok": True, "frames": len(frames), "targets": len(visible),
                           "actionable_targets": len(kept), "pending_targets": len(pending),

@@ -56,6 +56,7 @@
 | `stop` | `()` | 停线程，`join(timeout=2.0)`，停采集 |
 | `get_latest_frame_and_targets` | `() -> Tuple[Optional[np.ndarray], List[VisionTarget]]` | 无标注图时返回原图 |
 | `get_latest_raw_frame` | `() -> Optional[np.ndarray]` | 原图副本 |
+| `get_last_scan_frames` | `() -> Optional[Dict[str, Any]]` | **只读调试用，不参与抓取**；在 `scan()` 内留存 `{"ref","ann","infer","time"}` 浅拷贝 dict（ndarray 按引用，调用方不得修改；`infer` 仅在非比赛且开启推理预览时拷贝保存），无图或异常分支置 `None` |
 | `get_fresh_frames` | `(n: int = 1, timeout_s: float = 2.0, skip: int = 0) -> List[np.ndarray]` | 先丢 `skip` 帧 |
 | `detect_now` | `(frame: np.ndarray) -> List[VisionTarget]` | 持 `_detect_lock` 单帧检测；异常返回 `[]` |
 | `scan` | `(n_frames: Optional[int] = None, skip_frames: Optional[int] = None) -> Tuple[List[VisionTarget], Optional[np.ndarray]]` | 缺省取 `scan.frames=5`、`scan.skip_frames=1`、`scan.timeout_s=3.0` |
