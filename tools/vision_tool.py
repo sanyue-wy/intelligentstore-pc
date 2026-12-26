@@ -1839,6 +1839,26 @@ def cmd_web(args):
                 self._json({"ports": _webui_comm.list_ports()})
             elif _webui_flow is not None and u.path == "/api/flow/state":
                 self._json(_webui_flow.snapshot())
+            elif _webui_flow is not None and u.path == "/api/flow/scan_image.jpg":
+                raw_id = q.get("id")
+                scan_id = None
+                if raw_id is not None and raw_id != "":
+                    if not raw_id.isascii() or not raw_id.isdecimal():
+                        self.send_error(404)
+                        return
+                    scan_id = int(raw_id)
+                    if scan_id <= 0:
+                        self.send_error(404)
+                        return
+                kind = q.get("kind", "annotated")
+                if kind not in ("annotated", "raw", "infer"):
+                    self.send_error(404)
+                    return
+                data = _webui_flow.get_scan_image(scan_id, kind)
+                if not data:
+                    self.send_error(404)
+                else:
+                    self._send(data, "image/jpeg", headers={"Cache-Control": "no-store"})
             elif _webui_flow is not None and u.path == "/api/run/state":
                 d = _webui_flow.snapshot()
                 d["running"] = _webui_flow.running()

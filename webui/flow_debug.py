@@ -42,6 +42,8 @@ class FlowDebug:
         self.events = []
         self._t0 = time.time()
         self.scan_n = 0
+        self._scan_snaps = []
+        self._targets_snap_id = 0
         self.items = []
         self.total_done = 0
         self.elapsed_s = 0.0
@@ -180,6 +182,67 @@ class FlowDebug:
             self._ev("Mock 连接失败: %s" % e, "error")
         return False
 
+    @staticmethod
+    def _encode_jpg(frame, quality=80):
+        if frame is None:
+            return None
+        try:
+            import cv2
+            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+            return bytes(buf.tobytes()) if ok else None
+        except Exception:
+            return None
+
+    def _t2d_bbox(self, t):
+        d = dict(self.t2d(t) or {})
+        if "bbox" not in d:
+            bb = getattr(t, "bbox", None)
+            if bb is not None and len(bb) == 4:
+                try:
+                    d["bbox"] = [round(float(x), 1) for x in bb]
+                except (TypeError, ValueError):
+                    d["bbox"] = None
+            else:
+                d["bbox"] = None
+        return d
+
+    def _extract_roi(self):
+        roi_mode = ""
+        roi_poly = []
+        try:
+            det = getattr(self.svc, "detector", None)
+            if det is not None:
+                roi_mode = str(getattr(det, "roi_test", "") or "")
+                poly = (getattr(det, "_live_tray_roi", None)
+                        if roi_mode == "conservative"
+                        else getattr(det, "roi", None))
+                if poly is not None:
+                    raw = poly.tolist() if hasattr(poly, "tolist") else list(poly)
+                    roi_poly = [[float(p[0]), float(p[1])] for p in raw if len(p) >= 2]
+        except Exception:
+            roi_poly = []
+        return roi_poly, roi_mode
+
+    def get_scan_image(self, scan_id=None, kind="annotated"):
+        if kind not in ("annotated", "raw", "infer"):
+            return None
+        with self._lock:
+            if not self._scan_snaps:
+                return None
+            if scan_id is None:
+                sn = self._scan_snaps[-1]
+            else:
+                if type(scan_id) is not int or scan_id <= 0:
+                    return None
+                sn = next((s for s in self._scan_snaps if s["id"] == scan_id), None)
+                if sn is None:
+                    return None
+            if kind == "annotated":
+                return sn.get("ann_jpg") or sn.get("raw_jpg")
+            if kind == "raw":
+                return sn.get("raw_jpg")
+            return sn.get("infer_jpg")
+
     def get_slot_image(self, slot):
         if type(slot) is not int or not (1 <= slot <= 6):
             return None
@@ -241,9 +304,71 @@ class FlowDebug:
         stat = getattr(self.svc, "last_scan", None)
         if not isinstance(stat, dict):
             stat = aux if isinstance(aux, dict) else None
+        frames = None
+        try:
+            getter = getattr(self.svc, "get_last_scan_frames", None)
+            frames = getter() if callable(getter) else None
+        except Exception:
+            frames = None
+        frames_dict = frames if isinstance(frames, dict) else {}
+        ref_frame = frames_dict.get("ref")
+        if ref_frame is None and aux is not None and not isinstance(aux, dict):
+            ref_frame = aux
+        ann_frame = frames_dict.get("ann")
+        infer_frame = frames_dict.get("infer")
+        w, h = 0, 0
+        shape = getattr(ref_frame, "shape", None)
+        if shape is not None and len(shape) >= 2:
+            try:
+                h, w = int(shape[0]), int(shape[1])
+            except (TypeError, ValueError):
+                w, h = 0, 0
+        raw_jpg = self._encode_jpg(ref_frame)
+        ann_jpg = self._encode_jpg(ann_frame)
+        try:
+            from vision.config import race_mode as _race_mode
+            racing = bool(_race_mode())
+        except Exception:
+            racing = False
+        infer_on = bool(getattr(self.svc, "_infer_preview_enabled", False))
+        encode_infer = (not racing) and (
+            infer_on if (self._full_active or hasattr(self.svc, "_infer_preview_enabled")) else True
+        )
+        infer_jpg = self._encode_jpg(infer_frame) if (encode_infer and infer_frame is not None) else None
+        raw_det_rej = getattr(self.svc, "last_scan_det_rejects", None)
+        det_rejects = copy.deepcopy(list(raw_det_rej)) if isinstance(raw_det_rej, (list, tuple)) else []
+        raw_lim_rej = getattr(self.svc, "last_scan_rejects", None)
+        limit_rejects = copy.deepcopy(list(raw_lim_rej)) if isinstance(raw_lim_rej, (list, tuple)) else []
+        roi_poly, roi_mode = self._extract_roi()
+        snap_stat = copy.deepcopy(stat) if isinstance(stat, dict) else stat
+        snap_time = time.strftime("%H:%M:%S", time.localtime())
         with self._lock:
             self.scan_stat = stat
             self.scan_n += 1
+            snap_id = self.scan_n
+            snap = {
+                "id": snap_id,
+                "time": snap_time,
+                "width": w,
+                "height": h,
+                "ann_jpg": ann_jpg,
+                "raw_jpg": raw_jpg,
+                "infer_jpg": infer_jpg,
+                "targets": [self._t2d_bbox(t) for t in self.targets],
+                "det_rejects": det_rejects,
+                "limit_rejects": limit_rejects,
+                "roi_poly": roi_poly,
+                "roi_mode": roi_mode,
+                "chosen_id": None,
+                "planned_slot": None,
+                "slot_assigned": False,
+                "done_ids": [],
+                "scan_stat": snap_stat,
+            }
+            self._scan_snaps.append(snap)
+            if len(self._scan_snaps) > 6:
+                self._scan_snaps = self._scan_snaps[-6:]
+            self._targets_snap_id = snap_id
         self._ev("扫描: %d 件" % len(self.targets))
         return {"ok": True, "targets": [self.t2d(t) for t in self.targets], "stat": stat}
 
@@ -255,6 +380,28 @@ class FlowDebug:
             self._ev("规划异常: %s" % e)
         if chosen is not None:
             reason = self.planner.assess(chosen, self.targets)
+            tid = getattr(chosen, "target_id", None)
+            planned_slot, assigned = None, False
+            try:
+                key = self.planner.key_of(chosen)
+                slot_of = self.planner.slot_of
+                s = slot_of.get(key)
+                if s is not None:
+                    planned_slot, assigned = int(s) + 1, True
+                else:
+                    used = set(slot_of.values())
+                    free = [i for i in range(self.planner.max_slots) if i not in used]
+                    planned_slot, assigned = (free[0] + 1 if free else None), False
+            except Exception:
+                planned_slot, assigned = None, False
+            with self._lock:
+                target_snap_id = self._targets_snap_id
+                for sn in self._scan_snaps:
+                    if sn["id"] == target_snap_id:
+                        sn["chosen_id"] = tid
+                        sn["planned_slot"] = planned_slot
+                        sn["slot_assigned"] = assigned
+                        break
         else:
             pending = [t for t in self.targets if not getattr(t, "auto_pick_allowed", True)]
             if self.targets and len(pending) == len(self.targets):
@@ -330,6 +477,10 @@ class FlowDebug:
                 self._ev("拒绝执行：%s" % reason, "warn")
                 return {"ok": False, "error": reason}
             self._ev("提示：%s（已放行继续执行）" % reason, "warn")
+        # 所有可能重扫的分支都已走完，此时捕获 snap_id 与 tid 以落在最终快照上。
+        with self._lock:
+            snap_id = self._targets_snap_id
+        tid = getattr(chosen, "target_id", None)
         x, y = chosen.x_mm, chosen.y_mm
         self.client.motion_calib_path = getattr(self.svc.calibrator, "config_path", None)
         slot_ok = False
@@ -366,6 +517,16 @@ class FlowDebug:
             except Exception:
                 pass
             self.targets = [t for t in self.targets if t is not chosen]
+            with self._lock:
+                for sn in self._scan_snaps:
+                    if sn["id"] == snap_id:
+                        if tid is not None and tid not in sn["done_ids"]:
+                            sn["done_ids"].append(tid)
+                        sn["chosen_id"] = tid
+                        if slot_ok:
+                            sn["planned_slot"] = slot + 1
+                            sn["slot_assigned"] = True
+                        break
         if self._full_active:
             try:
                 conf = round(float(getattr(chosen, "confidence", 0) or 0), 3)
@@ -430,6 +591,8 @@ class FlowDebug:
             self.total_done = 0
             self.elapsed_s = 0.0
             self.scan_n = 0
+            self._scan_snaps = []
+            self._targets_snap_id = 0
             self.state = "standby"
             self.hint = self.default_hint
             self.precheck = []
@@ -518,6 +681,8 @@ class FlowDebug:
                     self.total_done = 0
                     self.elapsed_s = 0.0
                     self.scan_n = 0
+                    self._scan_snaps = []
+                    self._targets_snap_id = 0
                     self.precheck = []
                     self.precheck_ok = True
                     self.precheck_summary = ""
@@ -620,6 +785,15 @@ class FlowDebug:
             elapsed = self.elapsed_s
             if self.state == "running" and self._run_t0 is not None:
                 elapsed = round(time.time() - self._run_t0, 1)
+            snaps_summary = []
+            for sn in self._scan_snaps:
+                summary = {k: v for k, v in sn.items() if k not in ("ann_jpg", "raw_jpg", "infer_jpg")}
+                summary["done_ids"] = list(sn.get("done_ids") or [])
+                summary["has_ann"] = bool(sn.get("ann_jpg"))
+                summary["has_raw"] = bool(sn.get("raw_jpg"))
+                summary["has_infer"] = bool(sn.get("infer_jpg"))
+                snaps_summary.append(summary)
+            latest_scan_id = self._scan_snaps[-1]["id"] if self._scan_snaps else 0
             return {
                 "targets": [self.t2d(t) for t in self.targets],
                 "scan_stat": self.scan_stat,
@@ -642,4 +816,7 @@ class FlowDebug:
                 "precheck_ok": self.precheck_ok,
                 "precheck_summary": self.precheck_summary,
                 "scan_n": self.scan_n,
+                "latest_scan_id": latest_scan_id,
+                "targets_snap_id": self._targets_snap_id,
+                "scan_snapshots": snaps_summary,
             }

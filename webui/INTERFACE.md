@@ -63,9 +63,10 @@
 | `start_full` | `start_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | 续跑语义（保留 planner/items/total_done/elapsed_s/slot_images），`_start_lock` 防并发启动 `FlowFull`，`max_items` 为本次最多再分件数（默认 `20`） |
 | `restart_full` | `restart_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | `_restart_lock` 防重入，等待旧线程退出后清零本轮缓存（不断开 `client`、`svc`），`run_id += 1` 后调 `_start_full_locked` |
 | `get_slot_image` | `get_slot_image(slot: int)` | `Optional[bytes]` | 仅允许 `int` 且 `1 <= slot <= 6`，锁内取 `slot_images` 路径锁外读取 JPEG 字节 |
+| `get_scan_image` | `get_scan_image(scan_id=None, kind="annotated")` | `Optional[bytes]` | `kind` 白名单 `annotated\|raw\|infer`；`scan_id=None` 取最新快照；`annotated` 缺图回退 `raw_jpg`；非法 `kind`/`scan_id` 或未命中返回 `None` |
 | `stop_full` | `stop_full()` | `{"ok": True}` | 置停止标志 |
 | `running` | `running() -> bool` | `bool` | 完整流程线程存活 |
-| `snapshot` | `snapshot()` | 见 2.4 | 事件保留最近 80 条；含 `slot_images`, `run_id`, `allow_mock` |
+| `snapshot` | `snapshot()` | 见 2.4 | 事件保留最近 80 条；含 `slot_images`, `run_id`, `allow_mock`, `latest_scan_id`, `targets_snap_id`, `scan_snapshots`（不含 JPEG 字节或 `*_jpg` 键） |
 
 ### 1.6 `webui.screen`
 
@@ -158,7 +159,8 @@ POST（请求体均为 JSON）：
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| GET | `/api/flow/state` | — | `targets[], scan_stat, slots{}, warnings[], last_result, events[{t,msg}], connected, running` |
+| GET | `/api/flow/state` | — | `targets[], scan_stat, slots{}, warnings[], last_result, events[{t,msg}], connected, running, latest_scan_id, targets_snap_id, scan_snapshots[]`（每条摘要含 `id,time,width,height,targets,det_rejects,limit_rejects,roi_poly,roi_mode,chosen_id,planned_slot,slot_assigned,done_ids,scan_stat,has_ann,has_raw,has_infer`，无 `*_jpg` 字节） |
+| GET | `/api/flow/scan_image.jpg` | `?id=<正整数可选>&kind=annotated\|raw\|infer`（默认 `annotated`） | `200 image/jpeg`（附 `Cache-Control: no-store`）；`annotated` 缺图回退 `raw`；未扫描、非法 `id`/`kind` 或缺图返回 `404` |
 | POST | `/api/flow/scan` | `{}` | `ok, targets[], stat` |
 | POST | `/api/flow/plan` | `{}` | `ok, chosen, reason, slots{}, warnings[]`；`ok = chosen != None` |
 | POST | `/api/flow/exec` | `{}`（可带 `h`） | 成功/失败均含 `ok, success, fatal, grip_fail, slot_fail, elapsed_s, message`；前置失败为 `ok:false, error` |

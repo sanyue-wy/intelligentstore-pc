@@ -792,5 +792,255 @@ class WebuiTest(unittest.TestCase):
                 self.assertTrue(fallback2.startswith(b"\x89PNG\r\n\x1a\n"))
 
 
+    def test_scan_snapshots_ring_and_clear(self):
+        import numpy as np
+        frame = np.zeros((24, 32, 3), dtype=np.uint8)
+        svc = SimpleNamespace(
+            scan=lambda: ([SimpleNamespace(
+                target_id=1, label="红球", class_name="red_sphere", color="red", shape="sphere",
+                info="", category="sphere|red|", confidence=0.9, u_pixel=16.0, v_pixel=12.0,
+                x_mm=10.0, y_mm=20.0, bbox=(8, 4, 24, 20), hits=3,
+                auto_pick_allowed=True, auto_pick_reason="",
+            )], frame),
+            get_last_scan_frames=lambda: {"ref": frame, "ann": frame, "infer": None, "time": 1.0},
+            last_scan={"ok": True, "targets": 1},
+            last_scan_det_rejects=[{"bbox": [1, 2, 10, 12], "reason": "bad_aspect",
+                                    "class_name": "red_cube", "phase": "frame"}],
+            last_scan_rejects=[{"u": 2.0, "v": 3.0, "x_mm": 999.0, "y_mm": 0.0,
+                                "trigger": "robot", "reason": "out_of_range"}],
+            detector=SimpleNamespace(roi_test="conservative", _live_tray_roi=np.array([[0, 0], [30, 0], [30, 20]]), roi=None),
+            calibrator=SimpleNamespace(config_path=None),
+            validate_auto_pick=lambda _t: (True, ""),
+        )
+        fd = FlowDebug(svc, target_to_dict=lambda t: {
+            "id": t.target_id, "label": t.label, "class": t.class_name, "conf": t.confidence,
+            "u": t.u_pixel, "v": t.v_pixel, "x_mm": t.x_mm, "y_mm": t.y_mm,
+        })
+        for _ in range(8):
+            fd.scan()
+        snaps = fd.snapshot()["scan_snapshots"]
+        self.assertEqual(len(snaps), 6)
+        self.assertEqual([s["id"] for s in snaps], [3, 4, 5, 6, 7, 8])
+        self.assertEqual(fd.snapshot()["latest_scan_id"], 8)
+        self.assertEqual(fd.snapshot()["targets_snap_id"], 8)
+        self.assertEqual(snaps[-1]["width"], 32)
+        self.assertEqual(snaps[-1]["height"], 24)
+        self.assertEqual(snaps[-1]["targets"][0]["bbox"], [8.0, 4.0, 24.0, 20.0])
+
+        fd.reset()
+        s = fd.snapshot()
+        self.assertEqual(s["scan_snapshots"], [])
+        self.assertEqual(s["latest_scan_id"], 0)
+        self.assertEqual(s["targets_snap_id"], 0)
+
+        fd.scan()
+        self.assertEqual(len(fd.snapshot()["scan_snapshots"]), 1)
+        fd.client = SimpleNamespace(is_connected=True, is_mock=True)
+        fd.refresh_precheck = lambda: {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        gate = threading.Event()
+        entered = threading.Event()
+        def hold():
+            entered.set()
+            gate.wait(timeout=2)
+            return {"ok": True, "precheck": [], "precheck_ok": True, "precheck_summary": ""}
+        fd.refresh_precheck = hold
+        orig_scan = fd.scan
+        def noop_scan():
+            return {"ok": True, "targets": [], "stat": None}
+        fd.scan = noop_scan
+        try:
+            self.assertTrue(fd.restart_full({"max_items": 1})["ok"])
+            self.assertTrue(entered.wait(timeout=2))
+            self.assertEqual(fd._scan_snaps, [])
+            self.assertEqual(fd._targets_snap_id, 0)
+        finally:
+            gate.set()
+            fd._run_thread.join(timeout=5)
+            fd.scan = orig_scan
+
+    def test_plan_updates_targets_snap_without_mutating_slot_of(self):
+        t1 = SimpleNamespace(
+            target_id=11, label="红球", class_name="red_sphere", color="red", shape="sphere",
+            info="", category="sphere|red|", confidence=0.9, u_pixel=50.0, v_pixel=50.0,
+            x_mm=10.0, y_mm=20.0, bbox=(40, 40, 60, 60), hits=3,
+            auto_pick_allowed=True, auto_pick_reason="",
+        )
+        t2 = SimpleNamespace(
+            target_id=22, label="蓝块", class_name="blue_cube", color="blue", shape="cube",
+            info="", category="cube|blue|", confidence=0.95, u_pixel=90.0, v_pixel=50.0,
+            x_mm=30.0, y_mm=20.0, bbox=(80, 40, 100, 60), hits=3,
+            auto_pick_allowed=True, auto_pick_reason="",
+        )
+        batches = [[t1], [t2]]
+        svc = SimpleNamespace(scan=lambda: (batches.pop(0), None), last_scan={})
+        fd = FlowDebug(svc, target_to_dict=lambda t: {"id": t.target_id, "label": t.label})
+        fd.scan()   # id=1 (targets=[t1])
+        fd.scan()   # id=2 (targets=[t2])
+        # 人为把 self.targets 与 _targets_snap_id 指回 #1，验证 plan() 不误写“最新”#2
+        fd.targets = [t1]
+        fd._targets_snap_id = 1
+        fd.planner.slot_of = {"cube|blue|": 0}
+        before = dict(fd.planner.slot_of)
+        r = fd.plan()
+        self.assertTrue(r["ok"])
+        self.assertEqual(fd.planner.slot_of, before)
+        snaps = {s["id"]: s for s in fd.snapshot()["scan_snapshots"]}
+        self.assertEqual(snaps[1]["chosen_id"], 11)
+        self.assertEqual(snaps[1]["planned_slot"], 2)
+        self.assertFalse(snaps[1]["slot_assigned"])
+        self.assertIsNone(snaps[2]["chosen_id"])
+
+        # 已有类别则 slot_assigned=True
+        fd.targets = [t2]
+        fd._targets_snap_id = 2
+        fd.plan()
+        self.assertEqual(fd.planner.slot_of, before)
+        snaps = {s["id"]: s for s in fd.snapshot()["scan_snapshots"]}
+        self.assertEqual(snaps[2]["chosen_id"], 22)
+        self.assertEqual(snaps[2]["planned_slot"], 1)
+        self.assertTrue(snaps[2]["slot_assigned"])
+
+    def test_exec_one_marks_done_on_final_rescanned_snapshot(self):
+        # 场景 A: Mock 模式首次 exec_one 自动 scan()
+        counter = {"n": 0}
+        def make_t(tid):
+            return SimpleNamespace(
+                target_id=tid, label="红球", class_name="red_sphere", color="red", shape="sphere",
+                info="", category="sphere|red|", confidence=0.9, u_pixel=10.0, v_pixel=20.0,
+                x_mm=15.0, y_mm=25.0, bbox=(0, 10, 20, 30), hits=3,
+                auto_pick_allowed=True, auto_pick_reason="",
+            )
+        def scan_mock():
+            counter["n"] += 1
+            return [make_t(100 + counter["n"])], None
+
+        svc_m = SimpleNamespace(
+            scan=scan_mock, last_scan={}, calibrator=SimpleNamespace(config_path=None),
+            validate_auto_pick=lambda _t: (True, ""),
+        )
+        client_m = SimpleNamespace(is_mock=True, is_connected=True, motion_calib_path=None)
+        fd_m = FlowDebug(svc_m, client=client_m, target_to_dict=lambda t: {"id": t.target_id, "label": t.label})
+        fd_m._controller = SimpleNamespace(sort_one=lambda *a, **kw: SimpleNamespace(
+            success=True, fatal=False, grip_fail=False, slot_fail=False, elapsed_s=0.1, message="ok",
+        ))
+        fd_m.scan()   # snap #1, tid=101; _virtual_gate is None -> exec_one 会再次自动 scan() -> snap #2, tid=102
+        self.assertTrue(fd_m.exec_one()["ok"])
+        snaps_m = {s["id"]: s for s in fd_m.snapshot()["scan_snapshots"]}
+        self.assertEqual(snaps_m[1]["done_ids"], [])
+        self.assertEqual(snaps_m[2]["done_ids"], [102])
+        self.assertEqual(snaps_m[2]["chosen_id"], 102)
+        self.assertEqual(snaps_m[2]["planned_slot"], 1)
+        self.assertTrue(snaps_m[2]["slot_assigned"])
+
+        # 场景 B: 真机 validate_auto_pick 首次返回 tray_authorization_expired 触发重扫
+        r_count = {"scan": 0, "val": 0}
+        def scan_real():
+            r_count["scan"] += 1
+            return [make_t(200 + r_count["scan"])], None
+        def validate_real(_t):
+            r_count["val"] += 1
+            if r_count["val"] == 1:
+                return False, "tray_authorization_expired"
+            return True, ""
+
+        svc_r = SimpleNamespace(
+            scan=scan_real, last_scan={}, calibrator=SimpleNamespace(config_path=None),
+            validate_auto_pick=validate_real,
+        )
+        client_r = SimpleNamespace(is_mock=False, is_connected=True, motion_calib_path=None)
+        fd_r = FlowDebug(svc_r, client=client_r, target_to_dict=lambda t: {"id": t.target_id, "label": t.label})
+        fd_r._controller = SimpleNamespace(sort_one=lambda *a, **kw: SimpleNamespace(
+            success=True, fatal=False, grip_fail=False, slot_fail=False, elapsed_s=0.1, message="ok",
+        ))
+        fd_r.scan()   # snap #1
+        self.assertTrue(fd_r.exec_one()["ok"])  # snap #2 (真机重扫) -> expired -> snap #3 (确认重扫)
+        snaps_r = {s["id"]: s for s in fd_r.snapshot()["scan_snapshots"]}
+        self.assertEqual(snaps_r[1]["done_ids"], [])
+        self.assertEqual(snaps_r[2]["done_ids"], [])
+        self.assertEqual(snaps_r[3]["done_ids"], [203])
+        self.assertEqual(snaps_r[3]["chosen_id"], 203)
+        self.assertEqual(snaps_r[3]["planned_slot"], 1)
+        self.assertTrue(snaps_r[3]["slot_assigned"])
+
+    def test_scan_snapshot_roi_mode_and_poly(self):
+        import numpy as np
+        live_poly = np.array([[10, 10], [90, 10], [90, 80], [10, 80]], dtype=float)
+        expand_poly = np.array([[2, 2], [98, 2], [98, 90], [2, 90]], dtype=float)
+        det = SimpleNamespace(roi_test="conservative", _live_tray_roi=live_poly, roi=expand_poly)
+        svc = SimpleNamespace(scan=lambda: ([], None), last_scan={}, detector=det)
+        fd = FlowDebug(svc)
+        fd.scan()
+        sn1 = fd.snapshot()["scan_snapshots"][-1]
+        self.assertEqual(sn1["roi_mode"], "conservative")
+        self.assertEqual(sn1["roi_poly"], live_poly.tolist())
+
+        det.roi_test = "center_px"
+        fd.scan()
+        sn2 = fd.snapshot()["scan_snapshots"][-1]
+        self.assertEqual(sn2["roi_mode"], "center_px")
+        self.assertEqual(sn2["roi_poly"], expand_poly.tolist())
+
+    def test_get_scan_image_and_snapshot_json_clean(self):
+        try:
+            import cv2  # noqa: F401
+            has_cv2 = True
+        except Exception:
+            has_cv2 = False
+
+        fd = FlowDebug(SimpleNamespace(scan=lambda: ([], None), last_scan={}))
+        self.assertIsNone(fd.get_scan_image())
+        self.assertIsNone(fd.get_scan_image(1, "invalid"))
+
+        # 回退语义: annotated 缺图回退 raw
+        with fd._lock:
+            fd._scan_snaps.append({
+                "id": 1, "time": "12:00:00", "width": 10, "height": 10,
+                "ann_jpg": None, "raw_jpg": b"\xff\xd8RAW", "infer_jpg": None,
+                "targets": [], "det_rejects": [], "limit_rejects": [],
+                "roi_poly": [], "roi_mode": "", "chosen_id": None,
+                "planned_slot": None, "slot_assigned": False, "done_ids": [], "scan_stat": None,
+            })
+        self.assertEqual(fd.get_scan_image(1, "annotated"), b"\xff\xd8RAW")
+        self.assertIsNone(fd.get_scan_image(1, "bogus"))
+        self.assertIsNone(fd.get_scan_image(1, "infer"))
+        self.assertEqual(fd.get_scan_image(None, "raw"), b"\xff\xd8RAW")
+
+        # 递归检查 snapshot() 不含 bytes 值与 *_jpg 键
+        snap_payload = fd.snapshot()
+        self.assertIn("latest_scan_id", snap_payload)
+        self.assertIn("scan_snapshots", snap_payload)
+        self.assertTrue(snap_payload["scan_snapshots"][0]["has_raw"])
+        self.assertFalse(snap_payload["scan_snapshots"][0]["has_ann"])
+
+        def walk(obj, path="root"):
+            self.assertNotIsInstance(obj, (bytes, bytearray), f"bytes found at {path}")
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    self.assertFalse(str(k).endswith("_jpg"), f"*_jpg key found at {path}.{k}")
+                    walk(v, f"{path}.{k}")
+            elif isinstance(obj, (list, tuple)):
+                for i, v in enumerate(obj):
+                    walk(v, f"{path}[{i}]")
+
+        walk(snap_payload)
+
+        if not has_cv2:
+            self.skipTest("cv2 不可用，跳过 JPEG 编码验证")
+        import numpy as np
+        img = np.full((24, 32, 3), 120, dtype=np.uint8)
+        svc = SimpleNamespace(
+            scan=lambda: ([], img),
+            get_last_scan_frames=lambda: {"ref": img, "ann": img, "infer": img, "time": 1.0},
+            last_scan={},
+        )
+        fd2 = FlowDebug(svc)
+        fd2.scan()
+        jpg = fd2.get_scan_image()
+        self.assertIsNotNone(jpg)
+        self.assertTrue(jpg.startswith(b"\xff\xd8"))
+        self.assertTrue(fd2.get_scan_image(kind="raw").startswith(b"\xff\xd8"))
+        self.assertTrue(fd2.get_scan_image(kind="infer").startswith(b"\xff\xd8"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
