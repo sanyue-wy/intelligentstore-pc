@@ -34,7 +34,8 @@ UI/run_competition.py  CompetitionApp
                               │ (x_mm, y_mm, slot)
                      controller.sort_one ──► 下位机 ──► SortResult
                               │ success
-                display_ui.update_status ──► :8756 大屏
+                display_ui.show_grid (4×7 PNG) ──► :8756 cmd="frame" (物理屏)
+                              │               └─► /tmp/is_screen_frame.png + last_frame_png (:8088/:8090 镜像)
                               │ flush(1.0)
                      run_report.item ──► report.json
 ```
@@ -46,7 +47,8 @@ UI/run_competition.py  CompetitionApp
 | `run_competition.py` | `CompetitionApp`：生命周期、待机/运行状态机、每件闭环、动作看门狗、失败上限、执行页数据源 |
 | `planner.py` | `SorterPlanner`：类别永久映射到盒、容量告警、`assess` 风险评估、`pick_next` 打分、`display_name` |
 | `controller.py` | `CompetitionController`：`GOTO_SLOT` + `execute_sorting_task_ex` 闭环、`last_motion`、`shake_tray` |
-| `display_ui.py` | `CompetitionUI` + `render_screen`：大屏推送、`flush`、执行页预览 |
+| `screen_grid.py` | `GridModel` + `render_grid`：纯 Python + PIL 的 4×7 大屏状态模型与渲染器 |
+| `display_ui.py` | `CompetitionUI`（`show_grid` / `render` / 兼容旧 `update_status` + `render_screen`）：整帧推送、`flush`、执行页预览 |
 | `remote_screen_client.py` | `ScreenClient`：后台队列推送 `:8756`，失败静默 |
 | `start_trigger.py` | `StartTrigger`：`arm/fire/wait`，USB evdev、Hobot.GPIO、终端、auto |
 | `run_page.py` | `RunPage`：`:8088` HTTP 服务与页面 |

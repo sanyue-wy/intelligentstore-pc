@@ -5,19 +5,21 @@
 
 赛项要求（2027 工创《智能分拣》PDF 第 10 / 12 页）:
   * 装置上的显示屏**只具有显示功能**，不支持交互；
-  * 每分拣完成一件，须显示: 序号 / 货物名称 / 图片 / 分拣成功总数量；
+  * 当前统一采用 4×7 格分拣大屏（UI/screen_grid.py）：表头「智能分拣 / 总计 N 件 / 状态」，
+    行头「序号（盒号）/ 名称 / 图片 / 数量」× 1–6 号储物盒；仅运行中时高亮最近成功盒列；
   * 其它调试界面、操作界面不得出现在这块屏上。
 
-显示通道（按优先级自动降级，任一环节缺失不影响分拣主流程）:
-  1. RDK X5 大屏服务 :8756  —— 物理屏 HDMI + 远程客户端同时显示
+显示通道:
+  1. RDK X5 大屏服务 :8756（cmd="frame" 整帧 PNG，兼容旧 cmd="show"）—— 物理屏 HDMI
        python3 x5_remote_server.py --bigscreen :0
-  2. 无大屏服务时回退到本地 Tk 窗口（固定在 800x480，无任何控件）
+  2. 网页 /screen 与 :8088 /screen.png 直接镜像推送帧（失败不阻塞分拣主流程）
 
 远端的调试界面走 /ui 通道显示在笔记本上，与本文件无关。
 """
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import threading
@@ -28,10 +30,13 @@ _PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 from UI.interfaces import ScreenBase
+from UI.screen_grid import GridModel, render_grid
 try:
     from UI.remote_screen_client import ScreenClient
 except ImportError:                                    # 兼容根目录直接放置
     from remote_screen_client import ScreenClient      # type: ignore
+
+FRAME_FILE = "/tmp/is_screen_frame.png"
 
 
 def _font(size):
@@ -52,9 +57,9 @@ def _font(size):
 
 def render_screen(seq, name, total, image_path: str = "", stage: str = "分拣中",
                   W: int = 800, H: int = 480):
-    """
-    分拣成功页 (PIL Image): 序号 / 货物名称 / 图片 / 分拣成功总数量。
-    本地兜底窗口与网页「大屏预览」共用, 保证调试时看到的就是比赛时显示的。
+    """已由 render_grid 取代（保留供旧调用与旧单测兼容）。
+
+    旧版单件分拣成功页 (PIL Image): 序号 / 货物名称 / 图片 / 分拣成功总数量。
     """
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (W, H), (12, 16, 24))
@@ -117,6 +122,10 @@ class CompetitionUI(ScreenBase):
         self._stage = "待机"
         self._image_path = ""
         self._closed = False
+        self.grid = GridModel()
+        self._last_slots: dict = {}
+        self.last_frame_png = None
+        self._last_frame_ver = None
 
         # 主链路：远程大屏 (物理屏由 x5_bigscreen / 网页 /screen 承载)
         self.client = ScreenClient(
@@ -144,6 +153,50 @@ class CompetitionUI(ScreenBase):
         except Exception:
             pass
 
+    def show_grid(self, slots: dict, stage_text: str = None) -> None:
+        """渲染并推送 4×7 整帧大屏，同步更新 last_frame_png 与 FRAME_FILE。"""
+        self._last_slots = dict(slots or {})
+        if stage_text is not None:
+            self.grid.set_state_text(stage_text)
+        snap = self.grid.snapshot(self._last_slots)
+        stage = snap["state_text"]
+        total = snap["total_done"]
+        seq = total
+        active = snap["active_slot"]
+        active_info = self._last_slots.get(str(active)) if active else None
+        name = (str(active_info.get("label") or "") if isinstance(active_info, dict) else "") or (
+            "全部完成" if snap["state"] == "finished" else stage)
+        self._seq = seq
+        self._name = name
+        self._total = total
+        self._stage = stage
+
+        img = render_grid(snap, self.grid.image_paths(), self.SCREEN_W, self.SCREEN_H)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        png = buf.getvalue()
+        self.last_frame_png = png
+        self._last_frame_ver = self.grid.ver
+        self._write_frame_file(png)
+        try:
+            self.client.show_frame(png, seq=seq, name=name, total=total, stage=stage)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _write_frame_file(png: bytes) -> None:
+        tmp = f"{FRAME_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(png)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, FRAME_FILE)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     def flush(self, timeout: float = 1.0) -> bool:
         """等大屏推送完成 (赛规: 显示完本件信息后才分拣下一件)。"""
         try:
@@ -156,10 +209,15 @@ class CompetitionUI(ScreenBase):
         """当前大屏内容 (执行页/调试台预览用)。"""
         return {"seq": self._seq, "name": self._name, "total": self._total,
                 "stage": self._stage, "image_path": self._image_path,
-                "screen_service_ok": self.client.available()}
+                "screen_service_ok": self.client.available(),
+                "grid": self.grid.snapshot(self._last_slots),
+                "grid_ver": self.grid.ver}
 
     def render(self):
-        """当前大屏画面 (PIL Image)。"""
+        """当前大屏画面 (PIL Image)。使用过 grid 后输出 4×7，否则保持旧版式兼容。"""
+        if self.grid.ver > 0:
+            snap = self.grid.snapshot(self._last_slots)
+            return render_grid(snap, self.grid.image_paths(), self.SCREEN_W, self.SCREEN_H)
         return render_screen(self._seq, self._name, self._total, self._image_path, self._stage,
                              self.SCREEN_W, self.SCREEN_H)
 

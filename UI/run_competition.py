@@ -120,6 +120,11 @@ class _EventHandler(logging.Handler):
 
 
 
+def round_end_grid_state(result: str) -> str:
+    """将本轮结果文本映射为大屏状态（仅「急停」「异常」为 error，其余为 finished）。"""
+    return "error" if result in ("急停", "异常") else "finished"
+
+
 def _count_spot_fail(spot_fails: list, u: float, v: float, radius: float) -> int:
     """同一位置 (半径 radius 像素内) 的失败次数 +1, 返回累计次数。"""
     for rec in spot_fails:
@@ -176,7 +181,7 @@ class CompetitionApp:
                 "precheck_summary": summarize(self.precheck) if self.precheck else "",
                 "slots": self.planner.slots_summary() if self.planner else {},
                 "warnings": list(self.planner.warnings) if self.planner else [],
-                "screen_seq": f"{st['seq']}|{st['stage']}|{st['name']}", "scan_n": self.scan_n,
+                "screen_seq": f"{st['seq']}|{st['stage']}|{st['name']}|{st.get('grid_ver', 0)}", "scan_n": self.scan_n,
                 "start_sources": self.trigger.describe()}
 
     def frame_jpeg(self):
@@ -196,9 +201,14 @@ class CompetitionApp:
 
     def screen_png(self):
         st = self.ui.state
-        key = (st["seq"], st["name"], st["total"], st["stage"], st["image_path"])
+        gv = st.get("grid_ver", 0)
+        key = (st["seq"], st["name"], st["total"], st["stage"], st["image_path"], gv)
         if self._png_cache[0] == key:
             return self._png_cache[1]
+        raw = getattr(self.ui, "last_frame_png", None)
+        if raw and (not hasattr(self.ui, "_last_frame_ver") or self.ui._last_frame_ver == gv):
+            self._png_cache = (key, raw)
+            return raw
         try:
             buf = io.BytesIO()
             self.ui.render().save(buf, "PNG")
@@ -270,7 +280,8 @@ class CompetitionApp:
         return False
 
     def boot(self):
-        self.ui.reset("启动中")
+        self.ui.grid.reset("standby")
+        self.ui.show_grid({}, stage_text="启动中")
         self.trigger.start()
         page = RunPage(self, RUN_PAGE_PORT) if RUN_PAGE_PORT else None
         if page:
@@ -297,7 +308,8 @@ class CompetitionApp:
 
         while not self._connect():
             self.state, self.hint = "error", "下位机未连接 (检查 USB 线/下位机电源), 每 3 秒自动重试"
-            self.ui.reset("下位机未连接")
+            self.ui.grid.reset("error")
+            self.ui.show_grid({}, stage_text="下位机未连接")
             self.refresh_precheck()
             if self.quit.wait(3.0):
                 return False
@@ -326,7 +338,8 @@ class CompetitionApp:
                     (f"自检未通过: {'、'.join(bad)} —— 仍可开始。" if bad else "就绪。") + \
                     f"启动方式: {self.trigger.describe()}"
                 if not last:                      # 刚比完保持大屏上的最终结果, 供裁判查看
-                    self.ui.reset("自检异常" if bad else "就绪")
+                    self.ui.grid.reset("error" if bad else "standby")
+                    self.ui.show_grid({}, stage_text="自检异常" if bad else "就绪")
                 self.event("待机, 等待一键启动 (" + self.trigger.describe() + ")")
                 self.trigger.arm()
                 if not self.trigger.wait(stop=self.quit):
@@ -358,7 +371,8 @@ class CompetitionApp:
         self.t_round = time.time()
         self.controller.last_motion = time.time()
         self.event(f"=== 开始分拣 ({self.trigger.fired_by}) ===")
-        self.ui.update_status(0, "开始分拣", 0, stage="分拣中")
+        self.ui.grid.reset("running")
+        self.ui.show_grid(planner.slots_summary())
 
         result = "完成"
         virtual_active = virtual_stm_enabled() and getattr(self.client, "is_mock", False)
@@ -434,8 +448,9 @@ class CompetitionApp:
                     planner.mark_done(t)
                     fail_spots.clear()
                     consec_fails = 0
-                    self.ui.update_status(seq=self.total_done, name=name, total=self.total_done,
-                                          image_path=shot, stage="分拣中")
+                    self.ui.grid.set_total(self.total_done)
+                    self.ui.grid.record_success(slot + 1, shot)
+                    self.ui.show_grid(planner.slots_summary())
                     if not self.ui.flush(1.0) and not screen_warned:
                         screen_warned = True
                         self.event("大屏推送未确认 (大屏服务 :8756 不可达? 本轮不再重复提示)", "warn")
@@ -476,8 +491,8 @@ class CompetitionApp:
         for k, v in planner.slots_summary().items():
             log.info("  %s 号盒: %s x%d", k, v["label"], v["count"])
         report.finish(result, self.total_done, planner.slots_summary())
-        self.ui.update_status(seq=self.total_done, name="全部完成" if result == "完成" else f"本轮{result}",
-                              total=self.total_done, stage="已完成")
+        self.ui.grid.set_state(round_end_grid_state(result))
+        self.ui.show_grid(planner.slots_summary())
         self.state = "finished"
         self.hint = f"本轮{result}: {self.total_done} 件 {self.elapsed_s:.1f}s。再次一键启动开始下一轮 (盒子与计数清零)。"
         return self.hint

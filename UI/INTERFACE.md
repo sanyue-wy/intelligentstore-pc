@@ -82,6 +82,19 @@
 
 `on_stage(res_stage)` 在 `client.latest_status.res_stage` 变化时回调（1 去取件 2 抓取 3 运输 4 去放置位 5 放置 6 返回）。异常只记日志。
 
+#### `GridModel` 与 `render_grid`（`UI/screen_grid.py`，纯 Python + PIL，不依赖 `cv2`/`numpy`）
+
+- `STATE_TEXT = {"standby": "待机", "running": "运行中", "finished": "已完成", "error": "异常"}`。
+- `GridModel`（线程安全，不保存 `slots`，每次由调用方传入 `planner.slots_summary()` 作为唯一真值）：
+  - `reset(state="standby") -> None`：`run_id += 1`，清空 `slot_images` / `active_slot` / `total_done` / `state_text`，`ver += 1`。
+  - `record_success(slot: int, image_path: str) -> None`：仅接受 `1..6` 的整数 `slot`（越界忽略不抛），更新 `slot_images[slot] = (path, ver)`、`active_slot = slot`，`ver += 1`。
+  - `set_state(state: str) -> None`：更新 `state`、清空 `state_text`，`ver += 1`。
+  - `set_state_text(text: Optional[str]) -> None`：设置/清空表头徽标覆盖文字；值变化时 `ver += 1`。
+  - `set_total(n: int) -> None`：更新 `total_done`，`ver += 1`。
+  - `snapshot(slots: dict) -> dict`：返回 `{run_id, total_done, state, state_text, slots, slot_images{str: ver}, active_slot}`；`state != "running"` 时 `active_slot` 固定输出 `None`。
+  - `ver -> int`、`image_path(slot: int) -> str`、`image_paths() -> Dict[int, str]`。
+- `render_grid(snap: dict, image_paths: dict, W=800, H=480) -> PIL.Image`：按 `webui/static/app.css` 配色与 `40:58:1fr:52` 行比例渲染 4×7 大屏；物理屏字号 `28/20/26/24→16/34`；缺图/损坏图显示「无图」，不抛异常。旧 `render_screen()` 已标注「已由 render_grid 取代」，仅保留兼容旧调用与单测。
+
 #### `CompetitionUI(ScreenBase)`（`UI/display_ui.py`）
 
 | 成员 | 签名 | 说明 |
@@ -97,7 +110,14 @@
 | `close` | `close() -> None` | 关闭客户端 |
 | `hold` | `hold(seconds: float = 5.0) -> None` | `time.sleep` |
 
-模块函数 `render_screen(seq, name, total, image_path: str = "", stage: str = "分拣中", W: int = 800, H: int = 480)` 返回 PIL 图，执行页 `/screen.png` 与调试台预览共用。
+`CompetitionUI` 新增：
+
+- `self.grid: GridModel` 与 `self.last_frame_png: Optional[bytes]`、`FRAME_FILE = "/tmp/is_screen_frame.png"`。
+- `show_grid(slots: dict, stage_text: Optional[str] = None) -> None`：`stage_text` 若非 `None` 调 `grid.set_state_text(stage_text)`（保证 `render()`/`screen_png()` 重画文字一致）；渲染 4×7 PNG 存 `last_frame_png`、原子写 `FRAME_FILE`（权限 `0644`），并调 `client.show_frame(...)` 推送。
+- `state` 属性增加 `"grid"`（当前 snapshot）与 `"grid_ver"`（`self.grid.ver`）。
+- `render()`：当 `self.grid.ver > 0` 时返回 `render_grid(...)`；否则保持旧 `render_screen(...)` 兼容只用 `update_status()` 的旧调用与单测。
+
+模块函数 `render_screen(...)` 已由 `render_grid` 取代，保留供旧调用与旧单测兼容。
 
 #### `StartTrigger`（`UI/start_trigger.py`）
 
@@ -122,6 +142,7 @@ GPIO 消抖 `50ms`，轮询 `0.01s`；`START_KEY_CODES` 为空表示任意键。
 | `__init__` | `__init__(endpoint: str = DEFAULT_ENDPOINT, timeout: float = 2.0, quiet: bool = True)` | 启动后台线程 |
 | `show` | `show(seq, name: str, total: int, image_path: str = "", stage: str = "分拣中", color: str = "") -> None` | 非阻塞，队列容量 8，只保留最新 |
 | `show_image_bytes` | `show_image_bytes(seq, name: str, total: int, data: bytes, stage: str = "分拣中") -> None` | 图片以 base64 推送 |
+| `show_frame` | `show_frame(png: bytes, seq=0, name: str = "", total: int = 0, stage: str = "分拣中") -> None` | 入队 `{"cmd":"frame","frame":base64(png),"seq","name","total","stage"}`；队列满时丢最旧只留最新；`show()` 不变 |
 | `flush` | `flush(timeout: float = 1.0) -> bool` | 等队列清空 |
 | `available` | `available() -> bool` | 最近 10s 内有成功推送 |
 | `close` | `close(timeout: float = 1.5) -> None` | 发完队列后停线程 |
@@ -237,7 +258,7 @@ GPIO 消抖 `50ms`，轮询 `0.01s`；`START_KEY_CODES` 为空表示任意键。
 | `precheck_summary` | `str` | 中文总结 |
 | `slots` | `dict` | `{"1".."6": {"label": str, "count": int}}` |
 | `warnings` | `list[str]` | 规划告警 |
-| `screen_seq` | `str` | `"seq|stage|name"` |
+| `screen_seq` | `str` | `"seq|stage|name|grid_ver"` |
 | `scan_n` | `int` | 已扫描次数 |
 | `start_sources` | `str` | 启动来源描述 |
 

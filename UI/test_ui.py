@@ -175,5 +175,246 @@ class TestRemoteArgv(unittest.TestCase):
         self.assertEqual(l[-3:], ["bash", "-lc", '"echo ok"'])
 
 
+class TestScreenGrid(unittest.TestCase):
+    def test_grid_model_lifecycle_and_bounds(self):
+        from UI.screen_grid import GridModel
+        gm = GridModel()
+        gm.reset("running")
+        self.assertEqual(gm.ver, 1)
+        run1 = gm.snapshot({})["run_id"]
+        gm.record_success(3, "/tmp/a.jpg")
+        self.assertEqual(gm.image_path(3), "/tmp/a.jpg")
+        snap = gm.snapshot({"3": {"label": "红球", "count": 1}})
+        self.assertEqual(snap["active_slot"], 3)
+        self.assertIn("3", snap["slot_images"])
+        ver_before = gm.ver
+        # 越界/非法 slot 忽略不抛
+        for bad in (0, 7, -1, True, "3"):
+            gm.record_success(bad, "/tmp/bad.jpg")
+        self.assertEqual(gm.ver, ver_before)
+        self.assertEqual(gm.snapshot({})["active_slot"], 3)
+        # 非 running 时 active_slot 输出 None
+        gm.set_state("finished")
+        self.assertIsNone(gm.snapshot({})["active_slot"])
+        # reset 后 run_id 递增、slot_images 清空
+        gm.reset("standby")
+        snap2 = gm.snapshot({})
+        self.assertEqual(snap2["run_id"], run1 + 1)
+        self.assertEqual(snap2["slot_images"], {})
+        self.assertIsNone(snap2["active_slot"])
+        self.assertEqual(snap2["total_done"], 0)
+
+    def test_render_grid_dimensions_resilience_and_highlight_color(self):
+        from UI.screen_grid import render_grid
+        img0 = render_grid({}, {}, W=800, H=480)
+        self.assertEqual(img0.size, (800, 480))
+        snap = {
+            "run_id": 1,
+            "total_done": 2,
+            "state": "running",
+            "slots": {
+                "2": {"label": "这是一个超级超级长的货物名称测试两行换行与省略号截断", "count": 2},
+                "4": {"label": "蓝块", "count": 1},
+            },
+            "slot_images": {"2": 1},
+            "active_slot": 4,
+        }
+        img = render_grid(snap, {2: "/nonexistent/path/missing.jpg"}, W=800, H=480)
+        self.assertEqual(img.size, (800, 480))
+        # 高亮列（第 4 列，无图）背景像素 ≈ #162a47 (22, 42, 71)
+        usable_w = 800 - 6
+        row_hdr_w = 62
+        col_w = (usable_w - row_hdr_w) // 6
+        col4_x = row_hdr_w + 1 + 3 * (col_w + 1) + col_w // 2
+        px = img.getpixel((col4_x, 240))  # 图片行内背景（避免居中「无图」笔画）
+        # 若中心恰好落在文字笔画上，检查同一格偏上 35px 的纯背景
+        target_rgb = (0x16, 0x2A, 0x47)
+        if any(abs(px[i] - target_rgb[i]) > 8 for i in range(3)):
+            px = img.getpixel((col4_x, 225))
+        for ch, exp in zip(px, target_rgb):
+            self.assertLessEqual(abs(ch - exp), 8, f"pixel={px} expected~{target_rgb}")
+        # 非 running 态即使 snap 残留 active_slot 也不高亮
+        snap_done = dict(snap, state="finished")
+        img_done = render_grid(snap_done, {}, W=800, H=480)
+        px_done = img_done.getpixel((col4_x, 225))
+        self.assertEqual(px_done, (0x0A, 0x10, 0x19))
+
+    def test_screen_client_show_frame_payload_and_drop_oldest(self):
+        import base64
+        import threading
+        from UI.remote_screen_client import ScreenClient
+        sc = ScreenClient(endpoint="http://127.0.0.1:1/unreachable")
+        sc._stop.set()
+        sc._worker.join(timeout=1)
+        try:
+            png = b"\x89PNG\r\n\x1a\n" + b"x" * 16
+            sc.show_frame(png, seq=1, name="红块", total=1, stage="运行中")
+            item = sc._q.get_nowait()
+            self.assertEqual(item["cmd"], "frame")
+            self.assertEqual(base64.b64decode(item["frame"]), png)
+            for k in ("seq", "name", "total", "stage"):
+                self.assertIn(k, item)
+            # 队列满时丢弃最旧、保留最新
+            for i in range(12):
+                sc.show_frame(png, seq=i, name=f"n{i}", total=i, stage="运行中")
+            seqs = []
+            while not sc._q.empty():
+                seqs.append(sc._q.get_nowait()["seq"])
+            self.assertEqual(seqs[-1], 11)
+            self.assertEqual(len(seqs), 8)
+        finally:
+            sc.close()
+
+    def test_competition_ui_show_grid_compat_and_frame_file(self):
+        import UI.display_ui as dui
+        pushed = []
+
+        class FakeClient:
+            def show(self, **kw):
+                pushed.append(("show", kw))
+
+            def show_frame(self, png, seq=0, name="", total=0, stage="分拣中"):
+                pushed.append(("frame", png, seq, name, total, stage))
+
+            def flush(self, timeout=1.0):
+                return True
+
+            def available(self):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            target_file = os.path.join(d, "is_screen_frame.png")
+            with patch.object(dui, "FRAME_FILE", target_file):
+                ui = dui.CompetitionUI()
+                ui.client = FakeClient()
+                # 只调 update_status 时仍走旧 render_screen（兼容）
+                ui.update_status(1, "旧货物", 1, stage="分拣中")
+                self.assertEqual(ui.grid.ver, 0)
+                self.assertEqual(pushed[-1][0], "show")
+                with patch.object(dui, "render_screen", wraps=dui.render_screen) as spy_old:
+                    old_img = ui.render()
+                    self.assertEqual(old_img.size, (ui.SCREEN_W, ui.SCREEN_H))
+                    spy_old.assert_called_once()
+                # 调过 show_grid 后走 render_grid 并写出 FRAME_FILE
+                ui.grid.reset("running")
+                ui.grid.set_total(1)
+                ui.grid.record_success(2, "")
+                v1 = ui.grid.ver
+                ui.show_grid({"2": {"label": "绿柱", "count": 1}}, stage_text="运行中")
+                self.assertTrue(os.path.exists(target_file))
+                with open(target_file, "rb") as fh:
+                    disk = fh.read()
+                self.assertTrue(disk.startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertEqual(disk, ui.last_frame_png)
+                self.assertEqual(pushed[-1][0], "frame")
+                self.assertEqual(pushed[-1][5], "运行中")
+                self.assertGreaterEqual(ui.state["grid_ver"], v1)
+                with patch.object(dui, "render_screen", side_effect=AssertionError("must not call old")):
+                    new_img = ui.render()
+                self.assertEqual(new_img.size, (ui.SCREEN_W, ui.SCREEN_H))
+
+    def test_end_state_mapping_screen_seq_and_cache(self):
+        import UI.display_ui as dui
+        from UI.run_competition import CompetitionApp, round_end_grid_state
+        for r in ("停止", "失败过多", "剩余货物无法抓取", "完成", "托盘或候选待确认", "重扫后目标仍待确认"):
+            self.assertEqual(round_end_grid_state(r), "finished")
+        for r in ("急停", "异常"):
+            self.assertEqual(round_end_grid_state(r), "error")
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(dui, "FRAME_FILE", os.path.join(d, "frame.png")):
+                ui = dui.CompetitionUI()
+                ui.client = SimpleNamespace(
+                    show_frame=lambda *a, **kw: None,
+                    show=lambda *a, **kw: None,
+                    flush=lambda timeout=1.0: True,
+                    available=lambda: True,
+                    close=lambda: None,
+                )
+                app = CompetitionApp.__new__(CompetitionApp)
+                app.state = "standby"
+                app.hint = ""
+                app.t_round = 0.0
+                app.elapsed_s = 0.0
+                app.total_done = 0
+                app.items = []
+                app.events = []
+                app.precheck = []
+                app.scan_n = 0
+                app.planner = None
+                app.trigger = SimpleNamespace(describe=lambda: "web")
+                app.ui = ui
+                app._png_cache = (None, None)
+
+                seq1 = app.state_dict()["screen_seq"]
+                ui.grid.reset("running")
+                ui.show_grid({})
+                seq2 = app.state_dict()["screen_seq"]
+                png1 = app.screen_png()
+                self.assertNotEqual(seq1, seq2)
+                ui.grid.set_total(1)
+                ui.grid.record_success(1, "")
+                ui.show_grid({"1": {"label": "红块", "count": 1}})
+                seq3 = app.state_dict()["screen_seq"]
+                png2 = app.screen_png()
+                self.assertNotEqual(seq2, seq3)
+                self.assertNotEqual(png1, png2)
+                self.assertTrue(png1.startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertTrue(png2.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_boot_pushes_frame_first_not_show(self):
+        import UI.display_ui as dui
+        import UI.run_competition as rc
+        events = []
+
+        class FakeScreen:
+            def show(self, **kw):
+                events.append(("show", kw))
+
+            def show_frame(self, png, seq=0, name="", total=0, stage=""):
+                events.append(("frame", seq, name, total, stage, png[:8]))
+
+            def flush(self, timeout=1.0):
+                return True
+
+            def available(self):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(dui, "FRAME_FILE", os.path.join(d, "frame.png")):
+                ui = dui.CompetitionUI()
+                ui.client = FakeScreen()
+                app = rc.CompetitionApp.__new__(rc.CompetitionApp)
+                app.state = "checking"
+                app.hint = ""
+                app.ui = ui
+                app.trigger = SimpleNamespace(start=lambda: None)
+                app.client = SimpleNamespace(motion_calib_path=None, send_clear=lambda: None,
+                                             link_description="mock")
+                app.event = lambda *a, **kw: None
+                app._connect = lambda: True
+                fake_vision = SimpleNamespace(
+                    detector=SimpleNamespace(),
+                    calibrator=SimpleNamespace(config_path=None),
+                    set_camera_source=lambda **kw: None,
+                    start=lambda: None,
+                    get_fresh_frames=lambda *a, **kw: [],
+                )
+                with patch.object(rc, "RUN_PAGE_PORT", 0), \
+                     patch.object(rc, "LOCK_FILE", os.path.join(d, "lock")), \
+                     patch.object(rc, "create_vision_service", return_value=fake_vision):
+                    self.assertTrue(app.boot())
+                self.assertTrue(events, "boot() 应至少推送一条大屏消息")
+                self.assertEqual(events[0][0], "frame")
+                self.assertEqual(events[0][4], "启动中")
+                self.assertEqual(events[0][5], b"\x89PNG\r\n\x1a\n")
+
+
 if __name__ == "__main__":
     unittest.main()

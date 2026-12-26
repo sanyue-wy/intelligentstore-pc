@@ -62,6 +62,22 @@ class ScreenClient:
             "color": str(color),
             "image": self._load_image(image_path),
         }
+        self._enqueue_latest(payload)
+
+    def show_frame(self, png: bytes, seq=0, name: str = "", total: int = 0,
+                   stage: str = "分拣中") -> None:
+        """推送 4×7 整帧 PNG（非阻塞，只保留最新一条）。"""
+        payload = {
+            "cmd": "frame",
+            "frame": base64.b64encode(png).decode("ascii") if png else "",
+            "seq": seq,
+            "name": str(name),
+            "total": int(total),
+            "stage": str(stage),
+        }
+        self._enqueue_latest(payload)
+
+    def _enqueue_latest(self, payload: dict) -> None:
         try:
             self._q.put_nowait(payload)
         except queue.Full:
@@ -130,7 +146,7 @@ class ScreenClient:
                 self._busy = False
 
     def _post(self, payload: dict) -> None:
-        self.last_payload = {k: v for k, v in payload.items() if k != "image"}
+        self.last_payload = {k: v for k, v in payload.items() if k not in ("image", "frame")}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.endpoint, data=body,
