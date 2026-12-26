@@ -134,7 +134,7 @@ class ScreenBase(ABC):
 
     @abstractmethod
     def reset(self) -> None:
-        """回到待机画面。"""
+        """回到待机画面。实现应推送 4×7 待机帧。"""
 
     def hold(self, seconds: float = 5.0) -> None:
         """保持当前画面 seconds 秒。"""

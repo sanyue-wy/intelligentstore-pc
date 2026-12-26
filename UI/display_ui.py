@@ -221,7 +221,8 @@ class CompetitionUI(ScreenBase):
 
     def reset(self, stage: str = "待机") -> None:
         self._image_path = ""
-        self.update_status(0, "等待开始", 0, stage=stage)
+        self.grid.reset("standby")
+        self.show_grid({}, stage_text=stage)
 
     def close(self) -> None:
         if self._closed:

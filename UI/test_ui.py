@@ -415,6 +415,74 @@ class TestScreenGrid(unittest.TestCase):
                 self.assertEqual(events[0][4], "启动中")
                 self.assertEqual(events[0][5], b"\x89PNG\r\n\x1a\n")
 
+    def test_reset_pushes_4x7_standby_frame(self):
+        import UI.display_ui as dui
+        from PIL import Image
+        pushed = []
+
+        class FakeClient:
+            def show(self, **kw):
+                pushed.append(("show", kw))
+
+            def show_frame(self, png, seq=0, name="", total=0, stage=""):
+                pushed.append(("frame", seq, name, total, stage, png))
+
+            def flush(self, timeout=1.0):
+                return True
+
+            def available(self):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            target_file = os.path.join(d, "is_screen_frame.png")
+            with patch.object(dui, "FRAME_FILE", target_file):
+                ui = dui.CompetitionUI()
+                ui.client = FakeClient()
+                ui.reset("自检")
+                self.assertTrue(pushed)
+                self.assertEqual(pushed[-1][0], "frame")
+                self.assertEqual(ui.state["stage"], "自检")
+                self.assertGreater(ui.grid.ver, 0)
+                self.assertTrue(os.path.exists(target_file))
+                with open(target_file, "rb") as fh:
+                    disk = fh.read()
+                self.assertTrue(disk.startswith(b"\x89PNG\r\n\x1a\n"))
+                with Image.open(target_file) as im:
+                    self.assertEqual(im.size, (ui.SCREEN_W, ui.SCREEN_H))
+
+    def test_reset_does_not_call_render_screen(self):
+        import UI.display_ui as dui
+        pushed = []
+
+        class FakeClient:
+            def show(self, **kw):
+                pushed.append(("show", kw))
+
+            def show_frame(self, png, seq=0, name="", total=0, stage=""):
+                pushed.append(("frame", seq, name, total, stage, png))
+
+            def flush(self, timeout=1.0):
+                return True
+
+            def available(self):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            target_file = os.path.join(d, "is_screen_frame.png")
+            with patch.object(dui, "FRAME_FILE", target_file), \
+                 patch.object(dui, "render_screen", side_effect=AssertionError("render_screen called")):
+                ui = dui.CompetitionUI()
+                ui.client = FakeClient()
+                ui.reset("自检")
+                self.assertTrue(pushed)
+                self.assertEqual(pushed[-1][0], "frame")
+
 
 if __name__ == "__main__":
     unittest.main()
