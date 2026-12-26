@@ -54,7 +54,36 @@ sudo deploy/bpu_doctor.sh
 sudo ./is.sh migrate
 ```
 
-### 7. 回滚
+### 7. 部署物理屏整帧服务（`x5_remote_server.py`，B 分支）
+
+阶段 0 摸底（2026-12-26）确认板上 `/root/rkx5_remote/x5_remote_server.py`（SHA256 `97ff965e79b1a8c934f74cf6b768ddeac8b7fd12028d7cd6c01d15deb7cd16cd`，物理屏 `800x480`）不支持整帧显示，仓库已收录 `deploy/x5_remote/x5_remote_server.py` 并补充 `cmd="frame"` 最小补丁（兼容旧 `cmd="show"`；写入 `/tmp/x5_screen_frame.png` 权限 `0644` 供 `sunrise` 用户的 `x5_bigscreen` 读取）。
+
+部署（宿主机执行）：
+
+```bash
+BK=/root/rkx5_remote/backup/x5_remote_server.py.$(date +%F_%H%M%S).bak
+cp -p /root/rkx5_remote/x5_remote_server.py "$BK"
+echo "已备份到: $BK"
+cp "/root/Desktop/1/pc_test_stm - 2/pc_test_stm/deploy/x5_remote/x5_remote_server.py" \
+   /root/rkx5_remote/x5_remote_server.py
+systemctl restart x5_remote
+systemctl restart x5_bigscreen
+# 校验服务与新字段
+curl -s http://127.0.0.1:8756/api/state; echo
+```
+
+> 注：若桌面 `autostart_bigscreen.desktop` 也拉起了第二份 `--bigscreen :0` 进程（可通过 `pgrep -af 'x5_remote_server.py --bigscreen'` 查看），需重启桌面会话或结束旧 `--bigscreen :0` 进程后再由 `x5_bigscreen` 接管。
+
+回滚 `x5_remote_server.py`：
+
+```bash
+cp -p "$BK" /root/rkx5_remote/x5_remote_server.py   # 将 $BK 替换为实际备份路径
+systemctl restart x5_remote
+systemctl restart x5_bigscreen
+curl -s http://127.0.0.1:8756/api/state; echo
+```
+
+### 8. 回滚（仓库与现场文件）
 
 ```bash
 cd "/root/Desktop/1/pc_test_stm - 2/pc_test_stm"

@@ -58,6 +58,8 @@ UI_DISPLAY = ":99"
 PHYS_DISPLAY = ":0"
 STATE_FILE = "/tmp/x5_screen_state.json"
 IMAGE_FILE = "/tmp/x5_screen_image.jpg"   # 货物图片单独落盘，供大屏窗口读取
+FRAME_FILE = "/tmp/x5_screen_frame.png"   # 4x7 整帧 PNG，供物理屏窗口直接铺满显示
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 BG = (12, 16, 24)
 BAR = (0, 120, 215)
@@ -232,6 +234,49 @@ def http_respond(sock: socket.socket, body: bytes, ctype: str,
 # 2. 分拣大屏：状态 + 渲染
 # ============================================================================
 
+def _write_atomic(path: str, data: bytes, mode: int = 0o644) -> None:
+    """原子落盘并显式赋权，确保 root 服务写入后 sunrise 桌面大屏进程可读。"""
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _fit_image(pic, w: int, h: int):
+    """按目标尺寸等比铺满（居中留边，不拉伸、不叠加文字）；尺寸一致时原图直出。"""
+    from PIL import Image
+    pic = pic.convert("RGB")
+    if pic.size == (w, h):
+        return pic
+    scale = min(w / max(1, pic.width), h / max(1, pic.height))
+    nw = max(1, int(round(pic.width * scale)))
+    nh = max(1, int(round(pic.height * scale)))
+    resized = pic.resize((nw, nh), Image.LANCZOS)
+    canvas = Image.new("RGB", (w, h), BG)
+    canvas.paste(resized, ((w - nw) // 2, (h - nh) // 2))
+    return canvas
+
+
+def _frame_file_to_jpeg(path: str, w: int, h: int) -> Optional[bytes]:
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            pic = _fit_image(im, w, h)
+        buf = io.BytesIO()
+        pic.save(buf, "JPEG", quality=88)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 class ScreenState:
     """分拣成功页的当前内容（与 PDF 要求的四个字段一一对应）。"""
 
@@ -244,12 +289,16 @@ class ScreenState:
         self.image_b64 = ""
         self.stage = "待机"
         self.color = ""
+        self.frame = False
+        self.frame_ts = 0.0
         self.ts = time.time()
         self._lock = threading.Lock()
 
     def snapshot(self) -> Dict:
         with self._lock:
             snap = {k: getattr(self, k) for k in self.FIELDS}
+            snap["frame"] = bool(self.frame)
+            snap["frame_ts"] = self.frame_ts
             snap["ts"] = self.ts
         snap["image"] = snap.pop("image_b64")
         return snap
@@ -261,12 +310,21 @@ class ScreenState:
         snap["has_image"] = bool(self.image_b64)
         return snap
 
+    def _dump_state_file(self, snap: Dict) -> None:
+        try:
+            body = json.dumps({k: v for k, v in snap.items() if k != "image"},
+                              ensure_ascii=False).encode("utf-8")
+            _write_atomic(STATE_FILE, body, 0o644)
+        except OSError:
+            pass
+
     def update(self, **kw) -> Dict:
         with self._lock:
             for k, v in kw.items():
                 key = "image_b64" if k == "image" else k
                 if key in self.FIELDS:
                     setattr(self, key, v if v is not None else "")
+            self.frame = False
             self.ts = time.time()
         snap = self.snapshot()
         # 图片单独写成文件：JSON 里塞 base64 会让大屏窗口每次读都很慢，
@@ -283,13 +341,26 @@ class ScreenState:
                 os.remove(IMAGE_FILE)
         except Exception:
             img_path = IMAGE_FILE if os.path.exists(IMAGE_FILE) else ""
-        try:
-            with open(STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump({k: v for k, v in snap.items() if k != "image"},
-                          f, ensure_ascii=False)
-        except OSError:
-            pass
+        self._dump_state_file(snap)
         snap["image_file"] = img_path
+        return snap
+
+    def update_frame(self, png_bytes: bytes, **kw) -> Dict:
+        if not png_bytes or not png_bytes.startswith(PNG_MAGIC):
+            raise ValueError("invalid PNG frame")
+        _write_atomic(FRAME_FILE, png_bytes, 0o644)
+        now = time.time()
+        with self._lock:
+            for k, v in kw.items():
+                if k in self.FIELDS and k != "image_b64":
+                    setattr(self, k, v if v is not None else "")
+            self.image_b64 = ""
+            self.frame = True
+            self.frame_ts = now
+            self.ts = now
+        snap = self.snapshot()
+        self._dump_state_file(snap)
+        snap["frame_file"] = FRAME_FILE
         return snap
 
 
@@ -874,7 +945,12 @@ class RemoteServer:
                     has_clients = bool(self.screen_clients)
                 if not has_clients and not signaled:
                     continue                      # 空载：不渲染、不推送
-                jpeg = render_bigscreen(self.state.snapshot(), self.cjk_font)
+                snap = self.state.snapshot()
+                jpeg = None
+                if snap.get("frame") and os.path.exists(FRAME_FILE):
+                    jpeg = _frame_file_to_jpeg(FRAME_FILE, SCREEN_W, SCREEN_H)
+                if not jpeg:
+                    jpeg = render_bigscreen(snap, self.cjk_font)
                 self.broadcast_screen_frame(jpeg)
             except Exception:
                 traceback.print_exc()
@@ -886,6 +962,25 @@ class RemoteServer:
                 return int(v)
             except (TypeError, ValueError):
                 return default
+
+        raw_frame = msg.get("frame")
+        if msg.get("cmd") == "frame" or raw_frame:
+            try:
+                png = base64.b64decode(str(raw_frame or "").split(",", 1)[-1])
+                self.state.update_frame(
+                    png,
+                    seq=as_int(msg.get("seq"), 0),
+                    name=str(msg.get("name") or "--"),
+                    total=as_int(msg.get("total"), 0),
+                    stage=str(msg.get("stage") or "分拣中"),
+                    color=str(msg.get("color") or ""),
+                )
+            except Exception as exc:
+                print(f"[screen] 忽略无效 frame 推送: {exc}")
+                return
+            self._dirty.set()
+            self.broadcast_screen_text({"type": "state", **self.state.public()})
+            return
 
         self.state.update(
             seq=as_int(msg.get("seq"), 0),
@@ -1003,7 +1098,7 @@ class RemoteServer:
                 except Exception:
                     continue
                 cmd = msg.get("cmd")
-                if cmd == "show":
+                if cmd in ("show", "frame") or msg.get("frame"):
                     self.apply_state(msg)
                 elif cmd == "get":
                     ws.send_json({"type": "state", **self.state.public()})
@@ -1170,34 +1265,45 @@ def run_bigscreen_window(display: str, fullscreen: bool = True) -> None:
     def refresh():
         try:
             data = {"seq": 0, "name": "等待分拣", "total": 0,
-                    "stage": "待机", "image": ""}
+                    "stage": "待机", "image": "", "frame": False}
             if os.path.exists(STATE_FILE):
                 with open(STATE_FILE, "r", encoding="utf-8") as f:
                     data.update(json.load(f))
-            # 货物图片单独落盘，这里读文件（而不是 JSON 里的 base64）
-            img_stat = None
-            if os.path.exists(IMAGE_FILE):
-                try:
-                    img_stat = os.stat(IMAGE_FILE)
-                    with open(IMAGE_FILE, "rb") as f:
-                        data["image"] = base64.b64encode(f.read()).decode()
-                except OSError:
-                    img_stat = None
             w, h = geo["w"], geo["h"]
-            sig = (data.get("seq"), data.get("name"), data.get("total"),
-                   data.get("stage"), w, h,
-                   img_stat.st_mtime if img_stat else 0)
-            if sig != last_sig[0]:
-                last_sig[0] = sig
-                jpeg = render_bigscreen(data, cjk)
-                if jpeg:
-                    pic = Image.open(io.BytesIO(jpeg))
-                    # 800x480 原生尺寸时是 1:1 不缩放；其它分辨率按比例铺满
-                    if pic.size != (w, h):
-                        pic = pic.resize((w, h), Image.LANCZOS)
+            if data.get("frame") and os.path.exists(FRAME_FILE):
+                fstat = os.stat(FRAME_FILE)
+                sig = ("frame", fstat.st_mtime_ns, fstat.st_size, w, h)
+                if sig != last_sig[0]:
+                    with Image.open(FRAME_FILE) as im:
+                        pic = _fit_image(im, w, h)
                     tkimg = ImageTk.PhotoImage(pic)
                     holder["img"] = tkimg
                     lbl.configure(image=tkimg)
+                    last_sig[0] = sig
+            else:
+                # 货物图片单独落盘，这里读文件（而不是 JSON 里的 base64）
+                img_stat = None
+                if os.path.exists(IMAGE_FILE):
+                    try:
+                        img_stat = os.stat(IMAGE_FILE)
+                        with open(IMAGE_FILE, "rb") as f:
+                            data["image"] = base64.b64encode(f.read()).decode()
+                    except OSError:
+                        img_stat = None
+                sig = ("show", data.get("seq"), data.get("name"), data.get("total"),
+                       data.get("stage"), w, h,
+                       img_stat.st_mtime if img_stat else 0)
+                if sig != last_sig[0]:
+                    last_sig[0] = sig
+                    jpeg = render_bigscreen(data, cjk)
+                    if jpeg:
+                        pic = Image.open(io.BytesIO(jpeg))
+                        # 800x480 原生尺寸时是 1:1 不缩放；其它分辨率按比例铺满
+                        if pic.size != (w, h):
+                            pic = pic.resize((w, h), Image.LANCZOS)
+                        tkimg = ImageTk.PhotoImage(pic)
+                        holder["img"] = tkimg
+                        lbl.configure(image=tkimg)
         except Exception:
             pass
         root.after(250, refresh)

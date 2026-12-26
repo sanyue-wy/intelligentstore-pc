@@ -112,6 +112,6 @@ RDK X5 宿主上的容器、BPU 挂载、systemd、日志与运维脚本。对�
 
 ## 7. 不一致
 
-- 仓库内没有安装 `x5_bigscreen.service`、`x5_remote.service`、`logrotate.timer` 的脚本；它们由系统既有环境提供。
+- 仓库内已收录并最小修补 `deploy/x5_remote/x5_remote_server.py`（支持 `cmd="frame"` 整帧 PNG 写入 `/tmp/x5_screen_frame.png`，`/api/state` 增加 `frame`、`frame_ts` 字段，收到 `cmd="show"` 时 `frame` 置 `false` 保持兼容），但没有自动覆盖宿主 `/root/rkx5_remote/x5_remote_server.py` 或安装 `x5_bigscreen.service` / `x5_remote.service` / `logrotate.timer` 的脚本；需按 `deploy/QUICKSTART.md` 第 7 节人工备份覆盖与重启服务。
 - `provision_intelligentstoring.sh` 没有把 `deploy/QUICKSTART.md` 复制到 `/usr/local/share/doc/intelligentstoring/`；`Documentation=` 指向的宿主路径需人工放置。
 - 文档旧称「统一调试台四节」；设置页合入后为五节（视觉/流程/通讯/完整/设置）。
