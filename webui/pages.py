@@ -9,7 +9,6 @@ from __future__ import annotations
 
 LINKS = [("视觉调试", "/"), ("流程调试", "/flow"), ("通讯调试", "/comm"), ("完整调试", "/run"), ("设置", "/settings")]
 OFFICIAL_BADGE_ONLY_RUN = True
-SYNC_PHYSICAL_SCREEN_GRID = False
 
 
 def nav(active):
@@ -33,6 +32,7 @@ def _doc(title, active, body, script):
             '<body class="is-debug">' + nav(active) +
             '<main class="page">' + body + '</main>'
             '<script src="/static/common.js"></script>'
+            '<script src="/static/screen_grid.js"></script>'
             '<script>' + script + '</script></body></html>')
 
 
@@ -179,7 +179,7 @@ poll(refresh,900);
 
 
 # ------------------------------------------------------------------ 完整调试
-_RUN_SCREEN_TITLE = "分拣大屏（与装置屏一致）" if SYNC_PHYSICAL_SCREEN_GRID else "分拣大屏（本页渲染）"
+_RUN_SCREEN_TITLE = "分拣大屏（与装置屏一致）"
 
 _RUN_BODY = """
 <div class="row" style="align-items:center">
@@ -235,48 +235,7 @@ async function restartRun(){
 async function estop(){let d=await post('/api/run/estop');toast(d.ok?'已发送急停':'急停失败: '+(d.error||''),d.ok===true)}
 async function precheck(){let d=await post('/api/run/precheck');toast(d.ok?(d.precheck_summary||'自检完成'):('自检失败: '+(d.error||'')),d.ok);refresh()}
 const SN={standby:'待机',running:'运行中',finished:'已完成',error:'异常'};
-let autoChecked=false,lastScrSig='',lastEvents=[],logPaused=false,lastLogKey='';
-function imgErr(el){el.style.display='none';if(el.nextElementSibling)el.nextElementSibling.style.display='inline';}
-function renderScreen(d){
-  let st=d.state||(d.running?'running':'standby');
-  $('scrTotal').innerText='总计 '+(d.total_done||0)+' 件';
-  $('scrState').innerText=SN[st]||st;
-  let slots=d.slots||{};
-  let imgs=d.slot_images||{};
-  let runId=d.run_id==null?0:d.run_id;
-  let activeSlot=0;
-  let items=d.items||[];
-  for(let i=items.length-1;i>=0;i--){
-    if(items[i]&&items[i].result=='ok'){
-      let sl=Number(items[i].slot);
-      if(sl>=1&&sl<=6){activeSlot=sl;break;}
-    }
-  }
-  let sig=JSON.stringify([runId,slots,imgs,activeSlot]);
-  if(sig===lastScrSig)return;
-  lastScrSig=sig;
-  let seqRow='<div class="scr-cell row-hdr">序号</div>';
-  let nameRow='<div class="scr-cell row-hdr">名称</div>';
-  let imgRow='<div class="scr-cell row-hdr">图片</div>';
-  let qtyRow='<div class="scr-cell row-hdr">数量</div>';
-  for(let s=1;s<=6;s++){
-    let k=String(s);
-    let info=slots[k];
-    let ac=(s===activeSlot)?' active-col':'';
-    seqRow+='<div class="scr-cell c-seq'+ac+'">'+(info?s:'-')+'</div>';
-    nameRow+='<div class="scr-cell c-name'+(info?'':' empty')+ac+'">'+esc(info&&info.label?info.label:'空')+'</div>';
-    let ver=imgs[k];
-    if(ver!==undefined&&ver!==null){
-      let url='/api/run/slot_image?slot='+s+'&v='+encodeURIComponent(runId+'-'+ver);
-      imgRow+='<div class="scr-cell c-img'+ac+'"><img src="'+url+'" alt="" onerror="imgErr(this)"><span class="no-img" style="display:none">无图</span></div>';
-    }else{
-      imgRow+='<div class="scr-cell c-img'+ac+'"><span class="no-img">无图</span></div>';
-    }
-    let cnt=info?Number(info.count||0):0;
-    qtyRow+='<div class="scr-cell c-qty'+(cnt>0?' has':'')+ac+'">'+cnt+'</div>';
-  }
-  $('scrGrid').innerHTML=seqRow+nameRow+imgRow+qtyRow;
-}
+let autoChecked=false,lastEvents=[],logPaused=false,lastLogKey='';
 function hasLogSelection(){
   let sel=window.getSelection&&window.getSelection();
   if(!sel||sel.isCollapsed||!sel.toString())return false;
@@ -375,7 +334,7 @@ async function refresh(){
     $('log').innerHTML=evs.slice(-60).reverse().map(e=>'<div class="'+
       (e.level=='error'?'bad':e.level=='warn'?'warn':'ev')+'">['+Number(e.t||0).toFixed(1)+'] '+esc(e.msg)+'</div>').join('');
   }
-  renderScreen(d);
+  ISScreenGrid.render(d);
   if(!autoChecked&&!pc.length&&!d.running){autoChecked=true;post('/api/run/precheck').then(()=>refresh());}
 }
 poll(refresh,900);

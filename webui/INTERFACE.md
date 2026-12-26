@@ -59,7 +59,7 @@
 | `plan` | `plan()` | `{"ok","chosen","reason","slots","warnings"}` | `ok = chosen is not None` |
 | `exec_one` | `exec_one(body=None)` | 见 2.4 | `allow_mock=True` 时未连接自动 `connect_mock()`；成功后记录 `slot_images[slot+1]`（单调递增 `ver`） |
 | `shake` | `shake()` | `{"ok"}` | 调 `CompetitionController.shake_tray()` |
-| `reset` | `reset()` | `{"ok": True}` | 清空 planner/targets/scan_stat/items/total_done/elapsed_s/slot_images 并 `run_id += 1`，停止完整流程 |
+| `reset` | `reset()` | `{"ok": True}` | 清空 planner/targets/scan_stat/items/total_done/elapsed_s/slot_images 并 `run_id += 1`，停止完整流程，调 `_screen_push_grid()` 推送待机 4×7 帧并更新 `last_frame_png` |
 | `start_full` | `start_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | 续跑语义（保留 planner/items/total_done/elapsed_s/slot_images），`_start_lock` 防并发启动 `FlowFull`，`max_items` 为本次最多再分件数（默认 `20`） |
 | `restart_full` | `restart_full(body=None)` | `{"ok"}` 或 `{"ok": False,"error"}` | `_restart_lock` 防重入，等待旧线程退出后清零本轮缓存（不断开 `client`、`svc`），`run_id += 1` 后调 `_start_full_locked` |
 | `get_slot_image` | `get_slot_image(slot: int)` | `Optional[bytes]` | 仅允许 `int` 且 `1 <= slot <= 6`，锁内取 `slot_images` 路径锁外读取 JPEG 字节 |
@@ -71,7 +71,7 @@
 
 `SCREEN_HTML`：全屏只读大屏页，`<img src="/screen.png">`，每 1200 ms 刷新。`:8088`（`UI/run_page.py`）与 `:8090`（`tools/vision_tool.py`）均提供 `/screen`。
 
-大屏预览：`x5_screen_state()` 读物理屏服务 `:8756/api/state`；`resolve_image_path()` 在宿主机落盘文件 `/tmp/x5_screen_image.jpg` 与调用方容器内路径中取最新的一份（`has_image=false` 时不显示）；`screen_signature()` 生成内容签名（含状态时间戳与图片 mtime/size），`render_preview()` 按签名缓存 PNG，供页面高频刷新。
+大屏预览：`screen_frame_png(flow=None, state_fn=None)` 返回与物理屏一致的 4×7 整帧 PNG，优先级：① 进程内 `_webui_flow.last_frame_png`；② `/tmp/is_screen_frame.png`（mtime 10 分钟内有效）；③ B 分支 `:8756/api/state.frame==true` 时读 `/tmp/x5_screen_frame.png`；④ 都没有则调 `UI.screen_grid.render_grid` 画空待机图（任何情况下不走旧单件版式）。旧 `x5_screen_state()` / `resolve_image_path()` / `screen_signature()` / `render_preview()` 保留供旧单测兼容。
 
 ## 2. HTTP 接口
 
@@ -95,7 +95,8 @@
 | GET | `/settings` | — | 精简设置页 HTML（仅已转换 `.bin` 模型查看与切换） |
 | GET | `/static/app.css` | — | CSS |
 | GET | `/static/common.js` | — | JS |
-| GET | `/screen.png` | — | PNG 大屏预览（读 :8756 当前状态与图片，未变化时复用缓存） |
+| GET | `/static/screen_grid.js` | — | JS（`/run` 与视觉页「大屏」共用 4×7 渲染脚本 `window.ISScreenGrid`） |
+| GET | `/screen.png` | — | PNG 4×7 大屏整帧镜像（优先级：进程内 `last_frame_png` → `/tmp/is_screen_frame.png` → `/tmp/x5_screen_frame.png` → 空待机 `render_grid`） |
 | GET | `/screen` | — | 全屏只读大屏页 HTML（每 1.2s 刷新 /screen.png） |
 | GET | `/stream` | — | `multipart/x-mixed-replace; boundary=f` 的 MJPEG 实时画面 |
 | GET | `/calib_board.pdf` | — | A4 标定板 PDF；文件不存在时先生成 |
@@ -186,7 +187,7 @@ POST：
 
 ### 2.6 正式比赛执行界面 / 完整调试（`/run`）
 
-`./is.sh web --arm` 启动后 `:8090/run` 作为正式比赛执行界面（`SYNC_PHYSICAL_SCREEN_GRID=False` 时仅本页右侧渲染 4 行 × 7 列大屏表格，物理屏 `:8756` 与 `/screen.png` 保持原逻辑）。状态/计时/完成件数、相机画面、4×7 分拣大屏、自检、本轮分拣、当前目标 (调试)、流程/错误日志（支持一键复制全部、仅复制错误/告警与暂停刷新）。
+`./is.sh web --arm` 启动后 `:8090/run` 作为正式比赛执行界面（与视觉页「大屏」共用 `/static/screen_grid.js`，固定标题「分拣大屏（与装置屏一致）」；仅 `state=="running"` 时高亮最近成功盒列；`FlowDebug._screen_push_grid()` 同步把 4×7 整帧 PNG 存 `last_frame_png` 并推物理屏 `:8756`，旧替身无 `show_frame` 时退回 `show()`）。状态/计时/完成件数、相机画面、4×7 分拣大屏、自检、本轮分拣、当前目标 (调试)、流程/错误日志（支持一键复制全部、仅复制错误/告警与暂停刷新）。
 
 | 方法 | 路径 | 请求 | 响应 / 错误码 |
 |---|---|---|---|

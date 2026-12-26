@@ -78,6 +78,12 @@ class WebuiTest(unittest.TestCase):
     def test_static(self):
         self.assertIsNotNone(base.read_static("app.css"))
         self.assertIsNotNone(base.read_static("common.js"))
+        js = base.read_static("screen_grid.js")
+        self.assertIsNotNone(js)
+        js_text = js.decode("utf-8")
+        for tok in ("ISScreenGrid", "imgErr", "window.ISScreenGrid&&window.ISScreenGrid.imgErr(this)"):
+            self.assertIn(tok, js_text)
+        self.assertNotIn('onerror="imgErr(this)"', js_text)
         self.assertIn("text/css", base.guess_type("app.css"))
         self.assertIsNone(base.read_static("../base.py"))
 
@@ -95,6 +101,9 @@ class WebuiTest(unittest.TestCase):
         self.assertNotIn('id="scr"', h)
         self.assertNotIn("/screen.png", h)
         self.assertNotIn("screen_seq", h)
+        self.assertIn("/static/screen_grid.js", h)
+        self.assertNotIn("function renderScreen", h)
+        self.assertIn("分拣大屏（与装置屏一致）", h)
         for other in ("/comm", "/flow", "/settings"):
             oh = pages.page(other)
             self.assertIn("调试模式 · 非比赛", oh)
@@ -452,11 +461,13 @@ class WebuiTest(unittest.TestCase):
 
             t_orig.join = short_join
             r = fd.restart_full({"max_items": 1})
+            t_orig.join = orig_join
             self.assertFalse(r["ok"])
             self.assertIn("尚未结束", r["error"])
             self.assertEqual(fd.total_done, 2)
             self.assertEqual(len(fd.items), 1)
         finally:
+            t_orig.join = orig_join
             release.set()
             fd._run_thread.join(timeout=5)
 
@@ -687,6 +698,98 @@ class WebuiTest(unittest.TestCase):
             self.assertEqual(st, 200)
         finally:
             rp.stop()
+
+
+    def test_flow_pushes_frame_when_supported(self):
+        target = SimpleNamespace(
+            id=1, label="红色半球", color="红色", category="hemisphere|red|", confidence=0.9,
+            x_mm=10.0, y_mm=20.0, u_pixel=1.0, v_pixel=2.0, bbox=(0, 0, 10, 10),
+            auto_pick_allowed=True, auto_pick_reason="",
+        )
+        svc = SimpleNamespace(
+            scan=lambda: ([target], {"n": 1}),
+            validate_auto_pick=lambda _target: (True, ""),
+            calibrator=SimpleNamespace(config_path=None),
+            begin_preview_hold=lambda: None,
+            end_preview_hold=lambda: None,
+        )
+        client = SimpleNamespace(is_mock=False, is_connected=True, motion_calib_path=None)
+        frames = []
+        flushes = []
+
+        class FakeFrameScreen:
+            def show_frame(self, png, seq=0, name="", total=0, stage=""):
+                frames.append((seq, name, total, stage, png))
+
+            def flush(self, timeout=1.0):
+                flushes.append(timeout)
+                return True
+
+        fd = FlowDebug(svc, client=client, target_to_dict=lambda t: {"label": t.label},
+                       screen_client=FakeFrameScreen())
+        self.assertIsNone(fd.last_frame_png)
+        fd.planner = SimpleNamespace(
+            pick_next=lambda _targets: target,
+            assess=lambda _target, _targets: None,
+            slot_for=lambda _target: 0,
+            mark_done=lambda _target: None,
+            slots_summary=lambda: {"1": {"label": "红色半球", "count": 1}},
+            warnings=[],
+        )
+        result = SimpleNamespace(success=True, fatal=False, grip_fail=False, slot_fail=False,
+                                 elapsed_s=1.5, message="ok")
+        fd._controller = SimpleNamespace(sort_one=lambda *args, **kwargs: result)
+        self.assertTrue(fd.start_full({"max_items": 1})["ok"])
+        fd._run_thread.join(timeout=5)
+        self.assertGreaterEqual(len(frames), 3)
+        self.assertEqual(frames[0][:4], (0, "开始分拣", 0, "分拣中"))
+        self.assertEqual(frames[1][:3], (1, "红色半球", 1))
+        self.assertEqual(frames[-1][:4], (1, "全部完成", 1, "已完成"))
+        for _seq, _name, _total, _stage, png in frames:
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(fd.last_frame_png, frames[-1][4])
+        self.assertTrue(flushes)
+        # reset() 立即写入待机 4×7 帧
+        fd.reset()
+        self.assertTrue(fd.last_frame_png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(frames[-1][:4], (0, "等待开始", 0, "待机"))
+
+    def test_screen_frame_png_priority_and_no_legacy_render(self):
+        from unittest.mock import patch
+        import UI.display_ui as dui
+        from webui import screen as sm
+
+        mem_png = b"\x89PNG\r\n\x1a\nMEM"
+        is_png = b"\x89PNG\r\n\x1a\nIS"
+        x5_png = b"\x89PNG\r\n\x1a\nX5"
+
+        with tempfile.TemporaryDirectory() as d:
+            p_is = os.path.join(d, "is_screen_frame.png")
+            p_x5 = os.path.join(d, "x5_screen_frame.png")
+            with patch.object(sm, "IS_FRAME_FILE", p_is), \
+                 patch.object(sm, "X5_FRAME_FILE", p_x5), \
+                 patch.object(dui, "render_screen", side_effect=AssertionError("must not call legacy")):
+                # ① 进程内 last_frame_png
+                with open(p_is, "wb") as fh:
+                    fh.write(is_png)
+                self.assertEqual(sm.screen_frame_png(SimpleNamespace(last_frame_png=mem_png),
+                                                     state_fn=lambda: {"frame": True}), mem_png)
+                # ② /tmp/is_screen_frame.png（mtime 10 分钟内）
+                self.assertEqual(sm.screen_frame_png(SimpleNamespace(last_frame_png=None),
+                                                     state_fn=lambda: {"frame": True}), is_png)
+                # ② 过期 -> ③ /tmp/x5_screen_frame.png
+                old_t = time.time() - 700
+                os.utime(p_is, (old_t, old_t))
+                with open(p_x5, "wb") as fh:
+                    fh.write(x5_png)
+                self.assertEqual(sm.screen_frame_png(None, state_fn=lambda: {"frame": True}), x5_png)
+                # ③ frame=false -> ④ render_grid 空待机图
+                fallback = sm.screen_frame_png(None, state_fn=lambda: {"frame": False})
+                self.assertTrue(fallback.startswith(b"\x89PNG\r\n\x1a\n"))
+                # ④ 无任何文件/服务不可达
+                os.remove(p_x5)
+                fallback2 = sm.screen_frame_png(None, state_fn=lambda: None)
+                self.assertTrue(fallback2.startswith(b"\x89PNG\r\n\x1a\n"))
 
 
 if __name__ == "__main__":

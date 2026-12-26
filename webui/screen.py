@@ -10,6 +10,7 @@ import io
 import json
 import os
 import threading
+import time
 import urllib.request
 
 SCREEN_HTML = (
@@ -25,6 +26,10 @@ SCREEN_HTML = (
 
 X5_STATE_URL = "http://127.0.0.1:8756/api/state"
 X5_IMAGE_FILE = "/tmp/x5_screen_image.jpg"
+IS_FRAME_FILE = "/tmp/is_screen_frame.png"
+X5_FRAME_FILE = "/tmp/x5_screen_frame.png"
+FRAME_MAX_AGE_S = 600.0
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 _CACHE = {"key": None, "png": b""}
 _CACHE_LOCK = threading.Lock()
@@ -100,3 +105,51 @@ def render_preview(state: dict, image_path: str, renderer=None) -> bytes:
         _CACHE["key"] = key
         _CACHE["png"] = png
     return png
+
+
+def _read_png_file(path: str, max_age_s: float = None):
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        if max_age_s is not None and (time.time() - st.st_mtime) > max_age_s:
+            return None
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return data if data.startswith(PNG_MAGIC) else None
+    except OSError:
+        return None
+
+
+def screen_frame_png(flow=None, state_fn=None) -> bytes:
+    """返回与物理屏一致的 4×7 整帧 PNG。
+
+    优先级：① 进程内 flow.last_frame_png；② /tmp/is_screen_frame.png（10 分钟内有效）；
+    ③ :8756/api/state.frame==true 时读 /tmp/x5_screen_frame.png；④ 空待机 render_grid。
+    """
+    if flow is not None:
+        raw = getattr(flow, "last_frame_png", None)
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > 0:
+            return bytes(raw)
+
+    disk_is = _read_png_file(IS_FRAME_FILE, max_age_s=FRAME_MAX_AGE_S)
+    if disk_is:
+        return disk_is
+
+    st = (state_fn or x5_screen_state)()
+    if isinstance(st, dict) and st.get("frame") is True:
+        disk_x5 = _read_png_file(X5_FRAME_FILE)
+        if disk_x5:
+            return disk_x5
+
+    from UI.screen_grid import render_grid
+    buf = io.BytesIO()
+    render_grid({
+        "run_id": 0,
+        "total_done": 0,
+        "state": "standby",
+        "slots": {},
+        "slot_images": {},
+        "active_slot": None,
+    }, {}).save(buf, "PNG")
+    return buf.getvalue()

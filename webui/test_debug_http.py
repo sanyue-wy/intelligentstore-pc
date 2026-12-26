@@ -208,6 +208,57 @@ class DebugHTTPTest(unittest.TestCase):
         self.assertIn("调试模式 · 非比赛", comm_text)
         self.assertNotIn("正式比赛 · ./is.sh web --arm", comm_text)
 
+    def test_screen_grid_static_vision_page_and_screen_png(self):
+        import importlib.util
+        import UI.display_ui as dui
+        from webui import screen as sm
+
+        code, ctype_head, js_bytes = self.request("GET", "/static/screen_grid.js")
+        self.assertEqual(code, 200)
+        self.assertIn(b"javascript", ctype_head.lower())
+        js_text = js_bytes.decode("utf-8")
+        for tok in ("ISScreenGrid", "imgErr", "window.ISScreenGrid&&window.ISScreenGrid.imgErr(this)"):
+            self.assertIn(tok, js_text)
+        self.assertNotIn('onerror="imgErr(this)"', js_text)
+
+        code, _, root_html = self.request("GET", "/")
+        self.assertEqual(code, 200)
+        root_text = root_html.decode("utf-8")
+        self.assertIn("/static/screen_grid.js", root_text)
+        self.assertIn('id="scrGrid"', root_text)
+        self.assertNotIn("scrimg", root_text)
+        self.assertNotIn("common.js", root_text)
+        self.assertIn(".screen-box img{border:0}", root_text)
+        self.assertIn("#p_scr .screen-box{min-width:640px}", root_text)
+
+        # /screen.png: 注入 last_frame_png 时返回同一字节
+        injected = b"\x89PNG\r\n\x1a\nINJECTED"
+        self.flow.last_frame_png = injected
+        code, head, data = self.request("GET", "/screen.png")
+        self.assertEqual(code, 200)
+        self.assertIn(b"image/png", head)
+        self.assertEqual(data, injected)
+
+        # 都没有时返回合法 PNG，且不调用旧 UI.display_ui.render_screen
+        self.flow.last_frame_png = None
+        with patch.object(sm, "IS_FRAME_FILE", "/tmp/__no_such_is_frame__.png"), \
+             patch.object(sm, "X5_FRAME_FILE", "/tmp/__no_such_x5_frame__.png"), \
+             patch.object(sm, "x5_screen_state", return_value=None), \
+             patch.object(dui, "render_screen", side_effect=AssertionError("must not call legacy")):
+            code, head, data = self.request("GET", "/screen.png")
+        self.assertEqual(code, 200)
+        self.assertIn(b"image/png", head)
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # /run 引入 screen_grid.js 且不含本地 function renderScreen
+        pages_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages.py")
+        spec = importlib.util.spec_from_file_location("_real_webui_pages_grid", pages_path)
+        real_pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real_pages)
+        run_text = real_pages.page("/run")
+        self.assertIn("/static/screen_grid.js", run_text)
+        self.assertNotIn("function renderScreen", run_text)
+
 
 if __name__ == "__main__":
     unittest.main()

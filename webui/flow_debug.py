@@ -30,6 +30,7 @@ class FlowDebug:
         # 物理屏大屏客户端 (x5_remote :8756); 由调用方注入, 未注入时不影响调试台本身
         self.screen = screen_client
         self.screen_image_path = ""
+        self.last_frame_png = None
         self.slot_images = {}
         self._run_id = 0
         self._shot_n = 0
@@ -68,16 +69,62 @@ class FlowDebug:
             if len(self.events) > 240:
                 self.events = self.events[-240:]
 
-    def _screen_push(self, seq, name, total, image_path="", stage="分拣中", color="", wait=False):
-        """把分拣成功页推给物理屏 (:8756)。未注入大屏客户端或服务不可达时静默跳过。"""
+    def _screen_push_grid(self, seq, name, total, image_path="", stage="分拣中", color="", wait=False):
+        """渲染 4×7 整帧 PNG（存 last_frame_png）并推给物理屏 (:8756)；旧替身无 show_frame 时退回 show()。"""
+        import io as _io
+        if image_path:
+            with self._lock:
+                self.screen_image_path = image_path
+        with self._lock:
+            st = self.state
+            run_id = self._run_id
+            total_done = self.total_done
+            items = list(self.items)
+            slot_images = {k: dict(v) for k, v in self.slot_images.items()}
+        slots = {}
+        try:
+            slots = self.planner.slots_summary()
+        except Exception:
+            slots = {}
+        active_slot = None
+        if st == "running":
+            for it in reversed(items):
+                if it and it.get("result") == "ok":
+                    try:
+                        sl = int(it.get("slot"))
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= sl <= 6:
+                        active_slot = sl
+                        break
+        snap = {
+            "run_id": run_id,
+            "total_done": total_done,
+            "state": st,
+            "slots": slots,
+            "slot_images": {str(k): v["ver"] for k, v in slot_images.items()},
+            "active_slot": active_slot,
+        }
+        image_paths = {k: v["path"] for k, v in slot_images.items()}
+        png = None
+        try:
+            from UI.screen_grid import render_grid
+            buf = _io.BytesIO()
+            render_grid(snap, image_paths).save(buf, "PNG")
+            png = buf.getvalue()
+            self.last_frame_png = png
+        except Exception:
+            png = None
+
         client = self.screen
         if client is None:
             return False
         try:
-            if image_path:
-                self.screen_image_path = image_path
-            client.show(seq=seq, name=name, total=total,
-                        image_path=image_path, stage=stage, color=color)
+            if hasattr(client, "show_frame") and png is not None:
+                client.show_frame(png, seq=seq, name=name, total=total, stage=stage)
+            else:
+                client.show(seq=seq, name=name, total=total,
+                            image_path=image_path, stage=stage, color=color)
             if wait:
                 client.flush(1.0)
             return True
@@ -353,8 +400,8 @@ class FlowDebug:
                 with self._lock:
                     self._shot_n += 1
                     self.slot_images[slot + 1] = {"path": shot, "ver": self._shot_n}
-            self._screen_push(seq, name, seq, shot, stage="分拣中",
-                              color=getattr(chosen, "color", ""), wait=True)
+            self._screen_push_grid(seq, name, seq, shot, stage="分拣中",
+                                   color=getattr(chosen, "color", ""), wait=True)
         self.last_result = d
         level = "info" if d["success"] else ("error" if d["fatal"] else "warn")
         self._ev("结果: %s %s" % ("成功" if d["success"] else "失败", d["message"]), level)
@@ -398,7 +445,7 @@ class FlowDebug:
             self._full_active = False
             self.screen_image_path = ""
             self._ev("已重置")
-        self._screen_push(0, "等待开始", 0, stage="待机")
+        self._screen_push_grid(0, "等待开始", 0, stage="待机")
         return {"ok": True}
 
     # ---------------------------------------------------------------- 完整流程
@@ -428,8 +475,8 @@ class FlowDebug:
                 self._ev("===== 继续完整流程 (已完成 %d 件, 本次最多再分 %d 件) =====" % (done, max_items))
             self.last_result = None
             scr_img = self.screen_image_path
-        self._screen_push(done, "开始分拣" if done == 0 else "继续分拣", done,
-                          scr_img, stage="分拣中")
+        self._screen_push_grid(done, "开始分拣" if done == 0 else "继续分拣", done,
+                               scr_img, stage="分拣中")
         t = threading.Thread(target=self._full_loop, args=(max_items,),
                              name="FlowFull", daemon=True)
         self._run_thread = t
@@ -529,8 +576,8 @@ class FlowDebug:
                              "完整流程结束: %s (%d 件, %.1fs)" % (
                                  result, self.total_done, self.elapsed_s))
             _scr_name = "全部完成" if result in ("完成", "达到件数上限") else ("本轮" + result)
-            self._screen_push(self.total_done, _scr_name, self.total_done,
-                              self.screen_image_path, stage="已完成")
+            self._screen_push_grid(self.total_done, _scr_name, self.total_done,
+                                   self.screen_image_path, stage="已完成")
 
     def stop_full(self):
         with self._lock:

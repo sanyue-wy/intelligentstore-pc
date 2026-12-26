@@ -234,7 +234,7 @@ class _RequestBodyError(ValueError):
         self.code = code
 
 
-HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>智能分拣调试台 · 视觉</title><link rel="stylesheet" href="/static/app.css">
+HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>智能分拣调试台 · 视觉</title><link rel="stylesheet" href="/static/app.css"><script src="/static/screen_grid.js"></script>
 <style>body{font-family:"Microsoft YaHei",sans-serif;background:#1e1e24;color:#ddd;margin:0;display:flex}
 #l{padding:8px}#r{padding:8px;flex:1;font-size:13px;max-width:560px}img{border:1px solid #555}#v{cursor:crosshair}
 button{margin:2px;padding:6px 10px;background:#335;color:#fff;border:0;border-radius:4px;cursor:pointer}
@@ -242,7 +242,7 @@ button.on{background:#a60}table{border-collapse:collapse}td,th{border:1px solid 
 pre{white-space:pre-wrap;background:#111;padding:6px;max-height:200px;overflow:auto}.bad{color:#f66}.ok{color:#3d8}.hint{color:#fa4}
 .tabs button{background:#223}.tabs button.on{background:#a60}.pane{display:none}.pane.on{display:block}.dim{opacity:.6}
 .wbmap-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}.wbmap-grid label{display:flex;align-items:center;justify-content:space-between;gap:4px}.wbmap-grid input{width:70px;min-width:0}#wbmap summary{cursor:pointer;padding:6px 0}#wbmap button:disabled{opacity:.5;cursor:wait}#wbmap input:focus-visible,#wbmap button:focus-visible{outline:2px solid #fa4;outline-offset:2px}@media(max-width:650px){.wbmap-grid{grid-template-columns:1fr}}
-input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}</style></head>
+input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px;cursor:pointer}.screen-box img{border:0}#p_scr .screen-box{min-width:640px}</style></head>
 <body><style>.isnav{position:fixed;top:0;left:0;right:0;height:36px;background:#12161e;display:flex;align-items:center;gap:4px;padding:0 10px;z-index:999;border-bottom:1px solid #2a3444;font-family:"Microsoft YaHei",sans-serif}.isnav a{color:#9aa7b8;text-decoration:none;padding:7px 12px;border-radius:6px;font-size:14px}.isnav a:hover{background:#26303f;color:#fff}.isnav a.on{background:#2f6fdf;color:#fff}.isnav .sp{flex:1}.isnav .bdg{font-size:12px;color:#8fa6c6;border:1px solid #34435c;border-radius:10px;padding:2px 8px}body{padding-top:40px}</style><div class="isnav"><span style="color:#fff;font-weight:700;margin-right:10px">智能分拣调试台</span><a href="/" class="on">视觉调试</a><a href="/flow">流程调试</a><a href="/comm">通讯调试</a><a href="/run">完整调试</a><a href="/settings">设置</a><span class="sp"></span><span class="bdg">调试模式 · 非比赛</span><a href="/screen" target="_blank">大屏预览</a></div><div id="l"><img id="v" src="/stream"><br>
 <button onclick="scan()">Scan (比赛同款)</button><button onclick="snap()">Snap 存原图</button><a href="/doc/调参验收手册.pdf" target="_blank" style="color:#8cf;margin-left:8px">调参手册</a>
 置信度 <input type="range" min="5" max="95" value="40" id="conf" oninput="setconf(this.value)" style="width:120px"> <span id="cv">0.40</span>
@@ -346,7 +346,7 @@ input[type=range]{width:220px}#msg{color:#fb3;min-height:18px}.thumb{width:160px
  <select id="cname"><option>red</option><option>orange</option><option>yellow</option><option>green</option><option>light_blue</option><option>blue</option><option>purple</option><option>white</option><option>black</option><option>gray</option></select>
  <label><input type="checkbox" id="colmode"> 采样模式</label> <button onclick="colpreview()">预览区间</button><button onclick="colsolve()">生成颜色区间</button><button onclick="colclear()">清空</button><pre id="cols"></pre>
  </div>
-<div class="pane" id="p_scr"><p>与装置屏 (:8756) 实时一致, 每 1.2 秒自动刷新。</p><img id="scrimg" style="width:100%"></div>
+<div class="pane" id="p_scr"><p id="scrNote">与装置屏 (:8756) 实时一致, 每 1.2 秒自动刷新。</p><div id="scrGridWrap" style="overflow-x:auto"><div class="screen-box"><div class="screen-hdr"><span>智能分拣</span><span class="scr-meta"><span id="scrTotal">总计 0 件</span><span id="scrState" class="scr-state">待机</span></span></div><div id="scrGrid" class="screen-grid"></div></div></div><img id="scrFallback" src="/screen.png" style="width:100%;display:none"></div>
 <div class="pane" id="p_run"><div id="runs"></div><div id="rundetail"></div></div>
 </div>
 <script>
@@ -355,7 +355,7 @@ const $=id=>document.getElementById(id);
 async function J(u,o){let r=await fetch(u,o);return r.json()}
 function post(u,b){return J(u,{method:'POST',body:JSON.stringify(b||{})})}
 function tab(t){for(let k of ['st','tray','dist','cam','col','scr','run']){$('p_'+k).className='pane'+(k==t?' on':'');$('t_'+k).className=k==t?'on':''}
- if(t=='cam'){camget();wbget();wbmapget(false)}if(t=='scr'){$('scrimg').src='/screen.png?'+Date.now();}if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
+ if(t=='cam'){camget();wbget();wbmapget(false)}if(t=='scr'){if(window.ISScreenGrid)ISScreenGrid.reset();scrget()}if(t=='run')runs();if(t=='col')collist();if(t=='tray')trget();if(t=='dist')chget()}
 let TR={};
 async function trget(){let d=await J('/api/tray');TR=d.cfg;$('tr_en').checked=!!d.cfg.enabled;$('tr_roi').checked=d.cfg.auto_roi!==false;
  $('tr_loc').value=d.cfg.locator||'white_region';
@@ -520,7 +520,27 @@ async function refresh(){let s=await J('/api/status');ARM=s.arm;TRAYMODE=s.tray_
  if(s.hints&&s.hints.length)p+='\n<span class=hint>提示: '+s.hints.join('\n')+'</span>';
  $('st').innerHTML=`相机: ${s.camera}\nFPS: ${s.fps}  相机FPS: ${s.camera_fps}\n引擎: ${s.engine}\n标定: ${s.calib}${s.tray_mode?`\n托盘: ${s.tray.ok?'已定位':'未定位'} ${s.tray.msg||''} 参考点 ${s.tray.ref_points||0} 个 误差 ${JSON.stringify(s.tray.per_point_mm||[])} mm`:''}\n下位机: ${s.arm?'已连接 (--arm)':'未连接'}\n${p}`;
  let c=await J('/api/calib/list');$('cp').innerHTML=c.points.map((q,i)=>`${i+1}: 像素(${q.u},${q.v}) -> (${q.x},${q.y})`).join('<br>')||'(无)'}
-setInterval(function(){var p=$('p_scr');if(p&&p.className.indexOf('on')>=0)$('scrimg').src='/screen.png?'+Date.now();},1200);setInterval(refresh,2500);refresh();
+async function scrget(){
+ try{
+  let r=await fetch('/api/run/state');
+  if(!r.ok){
+   if($('scrNote'))$('scrNote').innerText='完整流程未加载，显示装置屏画面';
+   if($('scrGridWrap'))$('scrGridWrap').style.display='none';
+   let fb=$('scrFallback');if(fb){fb.style.display='block';fb.src='/screen.png?'+Date.now();}
+   return;
+  }
+  let d=await r.json();
+  if($('scrNote'))$('scrNote').innerText='与装置屏 (:8756) 实时一致, 每 1.2 秒自动刷新。';
+  if($('scrGridWrap'))$('scrGridWrap').style.display='';
+  let fb=$('scrFallback');if(fb)fb.style.display='none';
+  if(window.ISScreenGrid)ISScreenGrid.render(d);
+ }catch(e){
+  if($('scrNote'))$('scrNote').innerText='完整流程未加载，显示装置屏画面';
+  if($('scrGridWrap'))$('scrGridWrap').style.display='none';
+  let fb=$('scrFallback');if(fb){fb.style.display='block';fb.src='/screen.png?'+Date.now();}
+ }
+}
+setInterval(function(){var p=$('p_scr');if(p&&p.className.indexOf('on')>=0)scrget();},1200);setInterval(refresh,2500);refresh();
 </script></body></html>"""
 
 
@@ -1258,34 +1278,8 @@ def cmd_web(args):
         return st, img_path, screen_signature(st, img_path, fallback_rev)
 
     def screen_png():
-        from UI.display_ui import render_screen
-        import io as _io
-
-        def _render(seq, name, total, image_path, stage):
-            buf = _io.BytesIO()
-            render_screen(seq, name, total, image_path or "", stage).save(buf, "PNG")
-            return buf.getvalue()
-
-        # 「大屏预览」直接读物理屏大屏服务的当前状态和落盘图片 (:8756), 保证与装置屏一致。
-        # 大屏服务不可达时才回退到实时识别预览; 状态未变时复用缓存, 支持页面高频刷新。
-        st, img_path, _ = _screen_snapshot()
-        if st is not None:
-            from webui.screen import render_preview
-            return render_preview(st, img_path)
-
-        ts = svc._latest_targets
-        frame = svc.get_latest_raw_frame()
-        name, img_path = "等待开始", ""
-        if ts and frame is not None:
-            t = ts[0]
-            name = t.label or t.color
-            if t.bbox:
-                x1, y1, x2, y2 = [int(v) for v in t.bbox]
-                h, w = frame.shape[:2]
-                crop = frame[max(0, y1 - 20):min(h, y2 + 20), max(0, x1 - 20):min(w, x2 + 20)]
-                img_path = "/tmp/_screen_preview.jpg"
-                cv2.imwrite(img_path, crop)
-        return _render(1 if ts else 0, name, 1 if ts else 0, img_path, "分拣中" if ts else "待机")
+        from webui.screen import screen_frame_png
+        return screen_frame_png(flow=_webui_flow)
 
     view = {"undist": False, "infer": False}
     preview_wb_lock = threading.RLock()
@@ -1825,7 +1819,7 @@ def cmd_web(args):
                     self._send(open(p, "rb").read(), "image/jpeg")
                 else:
                     self.send_error(404)
-            elif u.path in ("/static/app.css", "/static/common.js"):
+            elif u.path in ("/static/app.css", "/static/common.js", "/static/screen_grid.js"):
                 from webui.base import read_static, guess_type
                 name = u.path.rsplit("/", 1)[-1]
                 b = read_static(name)
